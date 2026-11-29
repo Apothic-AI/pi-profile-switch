@@ -350,6 +350,11 @@ export function composeProfileDefinitions(
 	assign("tools", lists.tools);
 	assign("mcp_tools", mcpTools.value);
 	assign("defaultProvider", project.defaultProvider ?? global.defaultProvider);
+	// Whole-field override, not a per-harness merge: a project declaration of
+	// `defaultModel` replaces the global one, including when it is a map. Merging
+	// maps key-by-key would let a project silently inherit a harness entry it
+	// never declared — and an inherited Droid id is exactly the failure the
+	// per-harness form exists to make impossible to guess.
 	assign("defaultModel", project.defaultModel ?? global.defaultModel);
 	assign("defaultThinkingLevel", project.defaultThinkingLevel ?? global.defaultThinkingLevel);
 	assign("instructions", instructions);

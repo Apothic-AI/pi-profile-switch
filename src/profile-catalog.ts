@@ -51,6 +51,51 @@ export interface ProfileModel {
 	thinkingLevel?: string;
 }
 
+/** The harness key that owns `defaultProvider`/`defaultThinkingLevel` and is the
+ *  default entry of a model map. A harness with no entry of its own resolves to it. */
+export const PI_HARNESS = "pi";
+
+/** A model id, or a per-harness map of model ids.
+ *
+ * A plain string is the legacy form: it names the Pi model, and it is the value
+ * every harness without an entry in a map falls back to. The map lives on
+ * `defaultModel` itself — there is deliberately no `harnesses` wrapper — so a
+ * future harness adds a key (`"droid"`, `"agy"`), not a new mechanism.
+ *
+ * The ids are per-harness because they genuinely differ: Pi knows
+ * `claude-haiku-5.5` (dots); Droid 1.23.0 rejects that and accepts
+ * `claude-haiku-5-5` (hyphens). Neither is normalised to the other: a map is a
+ * declaration of what each harness should be told, and rewriting an id would
+ * hide a wrong one until launch. */
+export type ProfileModelDeclaration = string | Record<string, string>;
+
+/** `resolveModel(profile, harness)` — the one rule both readers implement.
+ *
+ *   1. a string `defaultModel` applies to every harness (legacy);
+ *   2. otherwise the map's `harness` entry, when it is a string;
+ *   3. otherwise the map's `pi` entry, because `pi` is the default entry;
+ *   4. otherwise undefined — the profile declared no model this harness can use.
+ *
+ * Own properties only: a map key such as `toString` must never resolve through
+ * the prototype chain to a function and be carried as a model id. */
+export function resolveModel(
+	definition: Pick<ProfileDefinition, "defaultModel">,
+	harness: string,
+): string | undefined {
+	const declared = definition.defaultModel;
+	if (typeof declared === "string") return declared;
+	if (declared === undefined || declared === null || typeof declared !== "object") return undefined;
+	if (Object.hasOwn(declared, harness)) {
+		const own = declared[harness];
+		if (typeof own === "string") return own;
+	}
+	if (Object.hasOwn(declared, PI_HARNESS)) {
+		const fallback = declared[PI_HARNESS];
+		if (typeof fallback === "string") return fallback;
+	}
+	return undefined;
+}
+
 /** A profile definition as stored in a catalog file. All fields optional:
  *  undeclared fields leave Pi's behavior untouched (PRD default-first rule).
  *  Model fields mirror Pi's settings.json keys (defaultProvider/defaultModel/
@@ -68,7 +113,9 @@ export interface ProfileDefinition {
 	/** Literal MCP tool names per server; globs are rejected. */
 	mcp_tools?: Record<string, string[]>;
 	defaultProvider?: string;
-	defaultModel?: string;
+	/** A model id, or a per-harness map of model ids (see
+	 *  {@link ProfileModelDeclaration}). Pi always reads the resolved string. */
+	defaultModel?: ProfileModelDeclaration;
 	defaultThinkingLevel?: string;
 	instructions?: string;
 	subagents?: ProfileSubagentSettings;
@@ -141,6 +188,40 @@ function readOptionalString(value: unknown, field: string, profileName: string, 
 		throw new CatalogError(`${prefix}profile "${profileName}": "${field}" must be a string`);
 	}
 	return value;
+}
+
+/** Reads `defaultModel`: a string (legacy, unchanged) or a per-harness map of
+ *  strings. Anything else is a field error naming the file, the profile and the
+ *  accepted shapes — a silently ignored declaration is a lane launched on a
+ *  model it never asked for. An empty key is rejected because it can never be a
+ *  harness name, and a non-string value because the resolved value is handed to
+ *  Pi (and to Droid) as a model id. */
+function readOptionalModel(
+	value: unknown,
+	profileName: string,
+	filePath?: string,
+): ProfileModelDeclaration | undefined {
+	if (value === undefined) return undefined;
+	const prefix = filePath ? `${filePath}: ` : "";
+	if (typeof value === "string") return value;
+	if (!isRecord(value) || Array.isArray(value)) {
+		throw new CatalogError(
+			`${prefix}profile "${profileName}": "defaultModel" must be a model id string or an object mapping harness names to model ids (e.g. {"pi": "…", "droid": "…"})`,
+		);
+	}
+	const entries: Array<[string, string]> = [];
+	for (const [harness, id] of Object.entries(value)) {
+		if (harness.trim() === "") {
+			throw new CatalogError(`${prefix}profile "${profileName}": "defaultModel" has an empty harness key`);
+		}
+		if (typeof id !== "string") {
+			throw new CatalogError(
+				`${prefix}profile "${profileName}": "defaultModel.${harness}" must be a model id string`,
+			);
+		}
+		entries.push([harness, id]);
+	}
+	return Object.fromEntries(entries);
 }
 
 function isGlobPattern(value: string): boolean {
@@ -222,7 +303,7 @@ export function parseProfileDefinition(
 	if (mcpTools !== undefined) definition.mcp_tools = mcpTools;
 	const defaultProvider = readOptionalString(raw.defaultProvider, "defaultProvider", name, filePath);
 	if (defaultProvider !== undefined) definition.defaultProvider = defaultProvider;
-	const defaultModel = readOptionalString(raw.defaultModel, "defaultModel", name, filePath);
+	const defaultModel = readOptionalModel(raw.defaultModel, name, filePath);
 	if (defaultModel !== undefined) definition.defaultModel = defaultModel;
 	const defaultThinkingLevel = readOptionalString(raw.defaultThinkingLevel, "defaultThinkingLevel", name, filePath);
 	if (defaultThinkingLevel !== undefined) definition.defaultThinkingLevel = defaultThinkingLevel;

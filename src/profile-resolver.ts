@@ -28,6 +28,7 @@ import type { DiscoveredExtensions } from "./extension-discovery.ts";
 import { isRecord } from "./json-file.ts";
 import type { MergedMcpResult } from "./mcp-config.ts";
 import type { ProfileDefinition, ProfileModel, ProfileSource, ResolvedProfile } from "./profile-catalog.ts";
+import { PI_HARNESS, resolveModel } from "./profile-catalog.ts";
 import type {
 	ContributorSet,
 	PendingToolReference,
@@ -37,12 +38,19 @@ import type {
 } from "./profile-composition.ts";
 import type { ProfileSubagentSettings } from "./subagent-settings.ts";
 
-/** Extracts a ProfileModel from flat definition keys, if declared. */
+/** Extracts a ProfileModel from flat definition keys, if declared.
+ *
+ * The model id is the profile's resolved **Pi** model, never the raw
+ * `defaultModel` value: with the per-harness map form that value can be an
+ * object, and an object must never reach Pi's `settings.defaultModel`. The
+ * provider requirement is unchanged and stays Pi-only, so a map-only profile
+ * (`defaultModel: {"pi": "…"}`) resolves exactly as a string one does. */
 function extractModel(definition: ProfileDefinition): ProfileModel | undefined {
-	if (definition.defaultProvider === undefined || definition.defaultModel === undefined) return undefined;
+	const modelId = resolveModel(definition, PI_HARNESS);
+	if (definition.defaultProvider === undefined || modelId === undefined) return undefined;
 	return {
 		provider: definition.defaultProvider,
-		id: definition.defaultModel,
+		id: modelId,
 		...(definition.defaultThinkingLevel !== undefined ? { thinkingLevel: definition.defaultThinkingLevel } : {}),
 	};
 }
