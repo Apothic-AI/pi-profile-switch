@@ -196,3 +196,5 @@ When creating or generating a new profile that declares `skills` for the user, f
 2. **Untrusted projects**:
    - If a write to project scope (`<projectDir>/.pi/profiles/`) is needed while the current project is not yet trusted:
    - You must explain to the user that an untrusted project cannot take effect, and suggest running `/trust` and restarting Pi, or saving the profile to global scope instead.
+
+A mode edit must not weaken the delegation rule: a leader mode that lets the leader implement is a broken mode, so when you change one, keep "you do not implement" intact and say in the report that you checked it.
