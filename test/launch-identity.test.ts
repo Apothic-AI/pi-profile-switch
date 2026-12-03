@@ -6,7 +6,8 @@
  * `pi-profile --session <uuid>` — which carries no role, so the profile is the
  * only identity left to read. Two halves are covered here: a profile that names
  * a pi-modes key labels its child, and a profile that names none is reported
- * rather than defaulted.
+ * rather than defaulted — including when the *parent* carried a role, which the
+ * child must not inherit.
  *
  * The child in these tests is a stub `pi` on PATH, which makes the assertion
  * possible at all: a full pi reads stdin until EOF and exits, so its /proc entry
@@ -49,9 +50,11 @@ describe("buildPiEnv — the applied profile supplies the role", () => {
 		expect(env.PI_MODE_CONFIRM_PROJECT).toBe("1");
 	});
 
-	it("never defaults a role for a profile that declares none", () => {
+	it("never defaults a role for a profile that declares none, under a clean parent", () => {
 		const env = buildPiEnv(spawnOptions({ mode: undefined }), {});
-		expect(env.PI_MODE).toBeUndefined();
+		// Absence, not a falsy value: no PI_MODE key reaches the child at all.
+		expect("PI_MODE" in env).toBe(false);
+		expect(Object.hasOwn(env, "PI_MODE")).toBe(false);
 		expect(env.PI_MODE_CONFIRM_PROJECT).toBeUndefined();
 	});
 
@@ -68,15 +71,21 @@ describe("buildPiEnv — the applied profile supplies the role", () => {
 		expect(env.PI_MODE_CONFIRM_PROJECT).toBeUndefined();
 	});
 
-	it("leaves an inherited role and confirmation alone when the profile declares none", () => {
-		const env = buildPiEnv(spawnOptions({ mode: undefined, profile: "default" }), {
-			PI_MODE: "worker",
-			PI_MODE_CONFIRM_PROJECT: "1",
-		});
-		expect(env.PI_MODE).toBe("worker");
-		expect(env.PI_MODE_CONFIRM_PROJECT).toBe("1");
-		// The builtin default adds no identity of its own.
-		expect(env.PI_PROFILE).toBeUndefined();
+	it("drops an inherited role when the profile declares none", () => {
+		const env = buildPiEnv(spawnOptions({ mode: undefined, profile: "ask" }), { PI_MODE: "leader" });
+		// The parent's role must not become the child's: `pi-profile ask` run from a
+		// leader lane is unlabelled, not a leader. Assert absence, not a falsy value —
+		// a key holding `undefined` is still a key to /proc/<pid>/environ readers.
+		expect("PI_MODE" in env).toBe(false);
+		expect(Object.hasOwn(env, "PI_MODE")).toBe(false);
+	});
+
+	it("carries the spawner's PI_PROFILE, and the builtin default adds no identity", () => {
+		const env = buildPiEnv(spawnOptions({ mode: undefined, profile: "default" }), { PI_PROFILE: "worker" });
+		// PI_PROFILE is an explicit launch selection, carried rather than rewritten
+		// (ADR-0020); the builtin default adds no identity of its own.
+		expect(env.PI_PROFILE).toBe("worker");
+		expect("PI_MODE" in env).toBe(false);
 	});
 });
 
@@ -133,6 +142,19 @@ describe("a launched child carries the identity the profile declares", () => {
 		expect(result.code).toBe(0);
 		const childEnv = await readFile(envOut, "utf8");
 		expect(childEnv).toMatch(/^PI_MODE=worker$/m);
+	}, 60_000);
+
+	it("does not let a parent lane's role relabel a roleless launch", async () => {
+		await writeProfile("ask", {});
+		const env = stubEnv();
+		// The measured defect: a leader lane runs `pi-profile ask` inside its own
+		// shell, so the launcher inherits PI_MODE=leader while ask declares none.
+		env.PI_MODE = "leader";
+		const result = await runLauncher(fixture, ["ask"], env);
+		expect(result.code).toBe(0);
+		const childEnv = await readFile(envOut, "utf8");
+		expect(childEnv).not.toMatch(/^PI_MODE=/m);
+		expect(result.stderr).toMatch(/pi-profile: role: profile "ask" declares no "mode"/);
 	}, 60_000);
 
 	it("reports a roleless launch instead of defaulting one", async () => {

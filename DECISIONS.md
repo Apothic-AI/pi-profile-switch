@@ -48,3 +48,90 @@ append an entry after landing a change. A few lines per entry, not an essay.
   exists, and whether a project definition of it has been approved, stays pi-modes' decision, which
   reports an unavailable key loudly at startup. Re-implementing that resolution here would be a
   second, disagreeing answer.
+
+### 2026-12-03 — a profile that declares no role does not inherit its parent's
+
+- **Date:** 2026-12-03
+- **Problem:** the vcr9 change set `PI_MODE` when the applied profile declared a `mode` but never
+  cleared an inherited one, so the "no default" rule was inverted in the only case that mattered:
+  an unlabelled child was silently labelled by its parent. Measured against the repo launcher, a
+  parent with `PI_MODE=leader PI_PROFILE=leader`: `pi-profile ask` produced a child with
+  `PI_MODE=leader`, although `ask` declares no `mode`, and the `pi-profile: role:` report did not
+  fire — it tests the built environment for absence, which inheritance made false. The label was
+  wrong *and* silent.
+- **Change:** `buildPiEnv` deletes `PI_MODE` from the child environment before consulting the
+  profile's declaration. A declared `mode` sets it; no declaration leaves no key at all. No default
+  is substituted.
+- **Why this approach:** the applied profile is the only source of this launch's role, and an
+  inherited value is the parent's launch, not this one's declaration. Rejected: defaulting one
+  (already rejected in the vcr9 entry — a worker label on a lane of unknown provenance is a
+  confident lie); warning instead of clearing (the child stays mislabelled while the warning
+  scrolls past); reading an inherited `PI_MODE` as the spawner's choice (it is not a statement about
+  this launch — the spawner would have had to write `PI_MODE=… pi-profile`, and a declared `mode`
+  outranks that anyway, so the two halves would disagree about which input is authoritative).
+- **Tested:** `test/launch-identity.test.ts`: unit cases for a declared mode over an inherited one,
+  a declarationless profile over an inherited one (key absence, via `"PI_MODE" in env`), and a
+  declarationless profile under a clean parent; plus integration through a stub `pi` that records
+  `/proc/$$/environ`, including a launch whose own environment carries `PI_MODE=leader`. Before the
+  change 4 of 11 failed (including the inherited-role unit case and the pre-existing integration
+  case); after it 11/11 pass on three consecutive runs, `tsc --noEmit` is clean, and the shim
+  end-to-end lines are in the lane report. The unit test that previously asserted an inherited role
+  was left alone now asserts it is dropped: that test encoded the defect, which is why the defect
+  survived review.
+- **If reverted:** `pi-profile ask`, and every launch of the builtin default, started from any lane
+  inherits that lane's `PI_MODE`; pi-modes then activates the parent's role text for a child that
+  declared none, and the roleless report is suppressed, so nothing says the role was borrowed.
+- **Boundaries:** `PI_PROFILE` is deliberately unchanged — see the next entry. `PI_MODE_CONFIRM_PROJECT`
+  is likewise still inherited; without a `PI_MODE` it is inert (pi-modes reads it only when
+  `PI_MODE` resolved a selection at startup), so it is a leftover rather than a role, and clearing it
+  was left out of a change whose subject is the role.
+
+### 2026-12-03 — wire the child's exit before awaiting the pid write
+
+- **Date:** 2026-12-03
+- **Problem:** `spawnPi` awaited the pid-file write *before* attaching the child's `error`/`exit`
+  listeners. A child that exits during that await emits `exit` with no listener, and an emitted event
+  is not replayed: the launch's top-level await never settles, and Node exits 13
+  (`Detected unsettled top-level await`) saying nothing about the child. Found while verifying the
+  entry above — integration runs intermittently exited 13 on a stub `pi` that returns immediately,
+  with the failing case moving between runs. The shape reproduces 3/3 in isolation: spawn, await a
+  write, then attach listeners.
+- **Change:** build the exit promise and attach signal forwarding immediately after `spawn`, then
+  await the pid write, then await the child. A no-op catch is attached to the exit promise so that a
+  spawn error arriving during the pid write is not an unhandled rejection that kills the launcher
+  before it can report it.
+- **Why this approach:** nothing can recover an event that was emitted unlistened, so the ordering
+  is the fix. Rejected: retrying or respawning (a lost exit is not a transient failure); writing the
+  pid before spawning (the pid does not exist yet); leaving it as a known flake (it converts a
+  reported child status into a silent exit code, and it makes every launcher test non-deterministic).
+- **Tested:** the isolated reproduction exits 13 on all three runs with the old order and settles on
+  all three with the new one; `test/launch-identity.test.ts` is 11/11 on three consecutive runs;
+  `tsc --noEmit` clean. No unit test pins the ordering: a test would have to control the duration of
+  an fs write, which would test the test.
+- **If reverted:** a `pi` that fails fast (bad arguments, missing model, missing binary) can leave the
+  launcher exiting 13 with no output instead of reporting the child's own status, at whatever rate
+  the machine happens to lose that race.
+
+### 2026-12-03 — `PI_PROFILE` describes the launch selection, not the resolved role
+
+- **Date:** 2026-12-03
+- **Problem:** a reader takes `PI_PROFILE` to name the role, but it is carried rather than
+  overwritten, so `pi-profile worker` run from a lane whose own `PI_PROFILE` is `leader` produces
+  `PI_MODE=worker` with `PI_PROFILE=leader`. The pair looks inconsistent unless the contract is
+  stated.
+- **Change:** documentation only (README, launch-identity section); no behaviour change.
+- **Why this approach:** the carry is deliberate — ADR-0020 makes `PI_PROFILE` an explicit launch
+  selection, the code says a spawner that set one made a choice, and a test pins it. It is not,
+  however, uncontested: fleet tooling reads `PI_PROFILE` from a lane's environment as *that lane's*
+  profile (`~/.overlord/tools/restart-fleet.py` compares it against the role file and the instance
+  plan; `relaunch-lane-monorepo.sh` reads it back and re-launches with it; the `lane` tool lists it
+  among the contract keys). Under the alternative rule — `PI_PROFILE` always the applied profile —
+  every one of those readers becomes truthful, and nested launches still resolve the lane's profile,
+  because the applied profile *is* the lane's profile. The only thing the carry preserves is a
+  selection that a positional name already overrode (`PI_PROFILE=worker pi-profile ask`), which is
+  hard to defend as the intended reading. Recorded here so the decision is visible rather than
+  rediscovered; reversing it is a one-line change plus the two assertions that pin the carry.
+- **Tested:** documentation only; the existing carry assertions still pass (`lets the applied profile
+  outrank an inherited role`, `carries the spawner's PI_PROFILE`).
+- **If reverted:** nothing breaks — this entry records a contract, and the behaviour it describes is
+  unchanged either way.

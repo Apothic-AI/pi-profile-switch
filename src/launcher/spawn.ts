@@ -59,13 +59,22 @@ export function buildPiArgs(options: PiArgsOptions): string[] {
  *  `pi-profile --session …` — comes back with the role its profile implies
  *  instead of starting silently roleless (swarm-vcr9). A profile that names no
  *  key gets no role invented for it: `worker` for a lane whose provenance is
- *  unknown is a confident lie, which is worse than reporting the absence. */
+ *  unknown is a confident lie, which is worse than reporting the absence.
+ *  An *inherited* role is not a declaration either: it belongs to the parent's
+ *  launch, so it is dropped before the profile is consulted. Otherwise a
+ *  profile that declares none (the builtin default, a read-only `ask`) hands its
+ *  child the caller's role — `pi-profile ask` run from a leader lane comes up
+ *  labelled leader — and the roleless report below never fires, so the label is
+ *  silent as well as wrong. */
 export function buildPiEnv(options: SpawnPiOptions, inherited: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = { ...inherited, ...options.generated.env };
 	delete env.PI_CODING_AGENT_SESSION_DIR;
+	// The applied profile is the only source of this launch's role, so an
+	// inherited value is cleared first and only a declaration can set one. Delete
+	// the key rather than assigning undefined: a key holding undefined still reads
+	// as present to `/proc/<pid>/environ` consumers.
+	delete env.PI_MODE;
 	if (options.mode !== undefined) {
-		// The applied profile outranks an inherited role: a worker spawned from a
-		// leader through `pi-profile worker` must not keep the leader's mode.
 		env.PI_MODE = options.mode;
 		// Project mode definitions are Pi's project-trust decision, and the launcher
 		// has already made that decision for this launch. Confirming them re-applies
@@ -111,6 +120,36 @@ export async function spawnPi(options: SpawnPiOptions): Promise<number> {
 		env,
 	});
 
+	// The child's fate is wired before any await. An instantly-exiting `pi` — a
+	// bad argument, a missing model, the stub the tests spawn — emits `exit` while
+	// an awaited write is still in flight, and an event emitted with no listener is
+	// gone: the launch then dies on an unsettled top-level await (exit 13) with no
+	// word about the child, instead of reporting its status.
+	const exited = new Promise<number>((resolve, reject) => {
+		child.on("error", (error: NodeJS.ErrnoException) => {
+			if (error.code === "ENOENT") {
+				reject(new Error(`pi binary not found on PATH`));
+			} else {
+				reject(error);
+			}
+		});
+		child.on("exit", (code, signal) => {
+			if (code !== null) resolve(code);
+			else resolve(signal === "SIGINT" ? 130 : 1);
+		});
+	});
+	// The rejection is surfaced at the `await exited` below; without a handler on
+	// the record, a spawn error while the pid write is still pending would be an
+	// unhandled rejection and take the launcher down before it can be reported.
+	exited.catch(() => {});
+
+	// Signal forwarding is live as soon as the child exists, not after the pid
+	// write: a SIGINT in that window must reach pi, not be swallowed.
+	const onSigint = () => child.kill("SIGINT");
+	const onSigterm = () => child.kill("SIGTERM");
+	process.on("SIGINT", onSigint);
+	process.on("SIGTERM", onSigterm);
+
 	// Liveness token for the next launch's startup sweep (runtime-cleanup.ts).
 	// Best-effort: the dir was just written by generateRuntimeDir, so this can
 	// only fail under disk/permission trouble that would have surfaced earlier.
@@ -122,25 +161,8 @@ export async function spawnPi(options: SpawnPiOptions): Promise<number> {
 		}
 	}
 
-	const onSigint = () => child.kill("SIGINT");
-	const onSigterm = () => child.kill("SIGTERM");
-	process.on("SIGINT", onSigint);
-	process.on("SIGTERM", onSigterm);
-
 	try {
-		return await new Promise<number>((resolve, reject) => {
-			child.on("error", (error: NodeJS.ErrnoException) => {
-				if (error.code === "ENOENT") {
-					reject(new Error(`pi binary not found on PATH`));
-				} else {
-					reject(error);
-				}
-			});
-			child.on("exit", (code, signal) => {
-				if (code !== null) resolve(code);
-				else resolve(signal === "SIGINT" ? 130 : 1);
-			});
-		});
+		return await exited;
 	} finally {
 		process.off("SIGINT", onSigint);
 		process.off("SIGTERM", onSigterm);
