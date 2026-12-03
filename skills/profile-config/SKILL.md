@@ -64,6 +64,7 @@ All fields are optional. Undeclared fields keep native Pi behavior or current st
 | `defaultThinkingLevel` | `string` | Parent thinking contribution; accepted values defer to Pi's authoritative thinking-level contract. See [profile-level settings](../../openspec/specs/resource-reference/spec.md#requirement-resolution-and-validation-of-profile-level-settings-fields). |
 | `instructions` | `string` | Instruction text appended to the system prompt when this profile is active. |
 | `subagents` | `object` | Optional native pi-subagents defaults and exact role overrides. Use only the subset in the [profile schema](../../schemas/profiles.schema.json). It neither loads pi-subagents nor selects or disables roles. |
+| `mode` | `string` | The pi-modes key (`modes/<key>.json`) this profile launches as. The launcher exports it as `PI_MODE` to the Pi it spawns and, on a trusted project, confirms project mode definitions. Omit it when the profile is not a role: no role is ever defaulted, and the launcher prints one `pi-profile: role:` line saying the role is unknown. |
 
 ### Validation workflow
 

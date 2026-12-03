@@ -96,6 +96,11 @@
           }
         }
       }
+    },
+    "mode": {
+      "type": "string",
+      "pattern": "\\S",
+      "description": "The pi-modes key this profile launches as. When declared, the launcher exports PI_MODE=<mode> into the Pi it spawns, so a lane started through this profile carries its role from its first turn. Omit it for a profile that is not a fleet role: the launcher then exports no role, reports the absence on stderr, and never invents one."
     }
   },
   "$defs": {

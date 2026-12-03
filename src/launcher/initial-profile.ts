@@ -75,6 +75,10 @@ export interface InitialProfile {
 	/** Non-fatal notices for the user (e.g. a dangling restored profile that
 	 *  fell back to default). The launcher prints them. */
 	warnings: string[];
+	/** The pi-modes key the applied profile declares, if any. Undefined means
+	 *  the profile names no role — the launcher reports that rather than
+	 *  defaulting one. */
+	mode?: string;
 }
 
 /** Reads the real global `defaultProjectTrust` setting (a trust input) and
@@ -207,5 +211,9 @@ export async function resolveInitialProfile(
 			: {}),
 	});
 	warnings.push(...collectPlanDiagnostics(plan, discovery, profile));
-	return { plan, discovery, projectDir, projectTrusted, warnings };
+	// The role travels with the profile that was actually applied: a restore
+	// that replays a recorded launcher command line carries no role of its own,
+	// so the profile is the only identity left to read it from (swarm-vcr9).
+	const declaredMode = profile.definition.mode;
+	return { plan, discovery, projectDir, projectTrusted, warnings, ...(declaredMode !== undefined ? { mode: declaredMode } : {}) };
 }

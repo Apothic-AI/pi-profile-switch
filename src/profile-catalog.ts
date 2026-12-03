@@ -103,6 +103,10 @@ export function resolveModel(
 export interface ProfileDefinition {
 	label?: string;
 	description?: string;
+	/** A pi-modes key this profile launches as. Exported as PI_MODE into the
+	 *  Pi the launcher spawns; absent means the profile names no role, and none
+	 *  is ever defaulted for it. */
+	mode?: string;
 	/** Composition strategy. Retained as a parsed field, not merely tolerated:
 	 *  the catalog assigns it and `resolvePromptStrategy` validates it. */
 	promptStrategy?: PromptStrategy;
@@ -293,6 +297,10 @@ export function parseProfileDefinition(
 	if (label !== undefined) definition.label = label;
 	const description = readOptionalString(raw.description, "description", name, filePath);
 	if (description !== undefined) definition.description = description;
+	// Trimmed at the boundary: a value of spaces names no key, and exporting it
+	// would turn "no role" into an unavailable-mode error at Pi startup.
+	const mode = readOptionalString(raw.mode, "mode", name, filePath)?.trim();
+	if (mode !== undefined && mode !== "") definition.mode = mode;
 	const promptStrategy = readPromptStrategy(raw.promptStrategy, name, scope, filePath);
 	if (promptStrategy !== undefined) definition.promptStrategy = promptStrategy;
 	for (const field of ["skills", "extensions", "mcps", "tools"] as const) {

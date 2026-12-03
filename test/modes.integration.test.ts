@@ -86,7 +86,10 @@ describe("non-interactive modes", () => {
 	it("text mode launches the profile and exits cleanly", async () => {
 		const result = await runLauncher(fixture, ["review", "--", "--mode", "text"]);
 		expect(result.code).toBe(0);
-		expect(result.stderr).not.toMatch(/pi-profile:|Error/);
+		// The launcher now also reports launch identity on stderr — `pi-profile: role:`
+		// when the profile declares no "mode" (swarm-vcr9) — which is a report, not a
+		// warning. Warnings, errors and the `Error` class name stay forbidden.
+		expect(result.stderr).not.toMatch(/pi-profile: (?:warning|error)|Error/);
 	}, 60_000);
 
 	it("json mode launches the profile and emits the session event", async () => {

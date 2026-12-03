@@ -159,10 +159,19 @@ JSON 顶层直接写 profile 对象。所有字段都可省略；省略的字段
 | `defaultThinkingLevel` | `string`                   | 默认模型的 thinking level；仅在上述两个模型字段均已声明时生效，使用 Pi 支持的值。 |
 | `instructions`         | `string`                   | 追加到系统提示词的文本，不替换原系统提示词。                                      |
 | `subagents`            | `object`                   | pi-subagents 的默认值和指定角色设置，见下方子 agent 配置。                        |
+| `mode`                | `string`                   | 该 profile 启动时采用的 pi-modes key（`modes/<key>.json`）。launcher 会把它作为 `PI_MODE` 导出给它启动的 Pi，因此命令行上没有角色的 lane（例如重放记录命令的恢复启动）仍会带上 profile 声明的角色。不是角色时请省略：绝不会默认填充角色，缺少角色时 launcher 会在 stderr 上报告。 |
 
 模型是否可用、认证和命令行参数的优先级由 Pi 处理。只声明 `defaultProvider` 或 `defaultModel`，不会设置 profile 的默认模型。同时声明两个模型字段时，无效的 `defaultThinkingLevel` 字符串会产生警告并被忽略，不会移除模型声明。
 
 声明中的模型何时真正生效、已配置的模型范围如何决定它是否被采用、无法采用时会发生什么，以及 profile 不控制哪些内容（费用、授权、会话内更改），见 [模型与 thinking level 选择](docs/model-selection.md)（英文）。
+
+### 启动身份与角色
+
+lane 的角色来自 launcher 实际应用的 profile，而不是来自启动它的命令行。`mode` 指定一个 pi-modes key；当 profile 声明了它，启动的 Pi 会得到 `PI_MODE=<key>`；若启动方没有设置，还会得到 `PI_PROFILE=<profile>`；在受信任的项目中还会得到 `PI_MODE_CONFIRM_PROJECT=1`，因为这次启动的项目信任判断已经由 launcher 做出。未声明 `mode` 的 profile 不会导出角色：launcher 会在 stderr 上打印一行 `pi-profile: role:`，说明该 lane 的角色未知，并且绝不替换成默认值。为来源未知的 lane 猜测角色，比报告缺失更糟；fleet 自己的报告（`lane-mode-native`）读到的同样是这种缺失。
+
+```json
+{ "mode": "worker", "skills": ["beads", "context-economy"] }
+```
 
 ### 资源选择
 

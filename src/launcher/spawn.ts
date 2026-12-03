@@ -12,22 +12,35 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { DEFAULT_PROFILE_NAME } from "../profile-catalog.ts";
 import type { GeneratedRuntime } from "../settings-generator.ts";
 
-export interface SpawnPiOptions {
-	/** Generated runtime dir + env. */
-	generated: GeneratedRuntime;
+/** The argv inputs: user arguments plus the recorded trust override. */
+export interface PiArgsOptions {
 	/** User arguments, forwarded verbatim. */
 	piArgs: string[];
 	/** Trust override recorded by the launcher; re-applied natively for the default profile. */
 	trustOverride: boolean | undefined;
 }
 
+export interface SpawnPiOptions extends PiArgsOptions {
+	/** Generated runtime dir + env. */
+	generated: GeneratedRuntime;
+	/** The profile the launcher actually applied. */
+	profile: string;
+	/** The pi-modes key the applied profile declares, if any. */
+	mode?: string;
+	/** The launcher's project-trust determination. Gates the project-mode
+	 *  confirmation exactly as it gates `--approve`: one determination, applied
+	 *  to both the resolver's reads and Pi's own visibility. */
+	projectTrusted: boolean;
+}
+
 const EXTENSION_ENTRY = fileURLToPath(new URL("../../extensions/pi-profile/index.ts", import.meta.url));
 
 /** Pure argv construction for the spawned pi: extension entry,
  *  trust re-application, then user args verbatim. */
-export function buildPiArgs(options: SpawnPiOptions): string[] {
+export function buildPiArgs(options: PiArgsOptions): string[] {
 	const args = ["-e", EXTENSION_ENTRY];
 	// Re-apply the recorded one-run trust input for every profile: the same input
 	// decided the launcher's project reads, so Pi must decide the same way.
@@ -37,9 +50,61 @@ export function buildPiArgs(options: SpawnPiOptions): string[] {
 	return args;
 }
 
-export async function spawnPi(options: SpawnPiOptions): Promise<number> {
-	const env = { ...process.env, ...options.generated.env };
+/** The environment for the spawned pi: inherited, then the generated instance,
+ *  then the launch identity the applied profile declares.
+ *
+ *  The identity is derived from the profile and **never defaulted**. A profile
+ *  that names a pi-modes key labels its lane, so a lane started without a role on
+ *  its command line — a herdr restore that replays a recorded
+ *  `pi-profile --session …` — comes back with the role its profile implies
+ *  instead of starting silently roleless (swarm-vcr9). A profile that names no
+ *  key gets no role invented for it: `worker` for a lane whose provenance is
+ *  unknown is a confident lie, which is worse than reporting the absence. */
+export function buildPiEnv(options: SpawnPiOptions, inherited: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+	const env: NodeJS.ProcessEnv = { ...inherited, ...options.generated.env };
 	delete env.PI_CODING_AGENT_SESSION_DIR;
+	if (options.mode !== undefined) {
+		// The applied profile outranks an inherited role: a worker spawned from a
+		// leader through `pi-profile worker` must not keep the leader's mode.
+		env.PI_MODE = options.mode;
+		// Project mode definitions are Pi's project-trust decision, and the launcher
+		// has already made that decision for this launch. Confirming them re-applies
+		// it instead of leaving a restored lane on the global fallback asking for a
+		// relaunch. pi-modes scopes this acceptance to the process: it records nothing.
+		if (options.projectTrusted && env.PI_MODE_CONFIRM_PROJECT === undefined) env.PI_MODE_CONFIRM_PROJECT = "1";
+	}
+	// PI_PROFILE ranks above every saved selection, so an inherited value is the
+	// parent's rather than this launch's; it is carried, never overwritten (a
+	// spawner that set one made a choice), and only its absence is filled in so the
+	// child describes itself. The builtin default declares nothing, so it adds no
+	// identity — its absence keeps nested launches resolving as they do natively.
+	if (env.PI_PROFILE === undefined && options.profile !== DEFAULT_PROFILE_NAME) env.PI_PROFILE = options.profile;
+	return env;
+}
+
+/** What to call the applied profile in the roleless report. */
+function profileSubject(profile: string): string {
+	return profile === DEFAULT_PROFILE_NAME ? "the builtin default profile" : `profile "${profile}"`;
+}
+
+export async function spawnPi(options: SpawnPiOptions): Promise<number> {
+	const env = buildPiEnv(options);
+	// No silent roleless start. This is the only point that knows the final
+	// environment, so the absence is reported here, once, on the launcher's own
+	// stderr channel. It reports rather than refuses: a profile that is not a
+	// fleet role (the builtin default, a read-only `ask`) is a legitimate
+	// launch, and a refusal there would break the launcher's normal use.
+	if (env.PI_MODE === undefined) {
+		const remedy = options.profile === DEFAULT_PROFILE_NAME
+			? `launch a named profile that declares "mode" to label a lane`
+			: `declare "mode" in the profile to label this lane`;
+		// Its own channel, not `notice:`/`warning:`: those mean the instance sweep's
+		// findings, and a launch identity is not a sweep finding. A distinct label is
+		// also what makes this greppable in a lane's boot output.
+		console.error(
+			`pi-profile: role: ${profileSubject(options.profile)} declares no "mode", so the spawned pi carries no PI_MODE and this lane's role is unknown (never defaulted); ${remedy}`,
+		);
+	}
 
 	const child = spawn("pi", buildPiArgs(options), {
 		stdio: "inherit",

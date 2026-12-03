@@ -165,10 +165,19 @@ The profile object is the JSON top-level value. Every field is optional; omitted
 | `defaultThinkingLevel` | `string` | Startup thinking level for the model above; takes effect only when both model fields are declared. A declared level governs startup even when the user has pinned the same model globally, for the life of that launch (returning to the model later in the same launch also uses this level). It never rewrites the user's settings or their pins for other models. Use a value supported by Pi. |
 | `instructions` | `string` | Text appended to the system prompt without replacing it. |
 | `subagents` | `object` | pi-subagents defaults and role-specific settings; see Child-agent configuration below. |
+| `mode` | `string` | The pi-modes key (`modes/<key>.json`) this profile launches as. The launcher exports it as `PI_MODE` into the Pi it spawns, so a lane whose command line carries no role — a restored launch that replays the recorded command — still starts with the role its profile declares. Omit it for a profile that is not a role: no role is ever defaulted, and the launcher reports the absence on stderr. |
 
 Pi handles model availability, authentication, and command-line precedence. Declaring only `defaultProvider` or `defaultModel` does not set a profile default model. When both model fields are declared, an invalid `defaultThinkingLevel` string produces a warning and is ignored without removing the model declaration.
 
 For when a declared model actually takes effect, how the configured model scope decides whether it is used at all, what happens when it cannot be used, and what a profile does not control (cost, authorization, in-session changes), see [Model and thinking-level selection](docs/model-selection.md).
+
+### Launch identity and roles
+
+A lane's role is read from the profile the launcher applied, never from the command line that started it. `mode` names a pi-modes key; when the profile declares one, the spawned Pi gets `PI_MODE=<key>`, `PI_PROFILE=<profile>` when no spawner set one, and — on a trusted project — `PI_MODE_CONFIRM_PROJECT=1`, because the launcher has already made that project-trust decision for the launch. A profile that declares no `mode` exports no role: the launcher prints one `pi-profile: role:` line on stderr saying the lane's role is unknown, and it never substitutes a default. Guessing a role for a lane whose provenance is unknown is worse than reporting the absence, and the fleet's own report (`lane-mode-native`) reads the same absence.
+
+```json
+{ "mode": "worker", "skills": ["beads", "context-economy"] }
+```
 
 ### Resource selection
 

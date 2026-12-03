@@ -80,7 +80,7 @@ try {
 	}
 	// Fails before spawning when the profile is unknown or cannot activate.
 	// --approve/--no-approve are consumed here as a one-run trust input.
-	const { plan, discovery, projectDir, projectTrusted, warnings } = await resolveInitialProfile(args.profile, {
+	const { plan, discovery, projectDir, projectTrusted, warnings, mode } = await resolveInitialProfile(args.profile, {
 		agentDir,
 		cwd: process.cwd(),
 		trustOverride: args.trustOverride,
@@ -120,6 +120,11 @@ try {
 		// the resolver's project reads and Pi's project-scope visibility — two
 		// different answers in one launch would be a divergence, not a policy.
 		trustOverride: args.trustOverride,
+		// Launch identity for the child, taken from the profile that was applied
+		// (never from the command line, which a restore does not preserve).
+		profile: plan.profile,
+		...(mode !== undefined ? { mode } : {}),
+		projectTrusted,
 	});
 } catch (error) {
 	// Launcher input/selection failures (unknown profile, unresolvable
