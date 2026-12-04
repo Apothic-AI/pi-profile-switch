@@ -290,25 +290,34 @@ if (run("bash", ["-c", "command -v systemd-run"]).status !== 0) {
 	// with no gsettings key to silence it. A scope created by `sudo systemd-run` lives in the SYSTEM
 	// manager, so its oom-kill result never reaches the session bus. That removes even the one popup
 	// per machine that caching alone still allowed.
+	// Without a system manager this probe CANNOT be measured silently, so it is not measured at all.
+	// A --user scope would work and would raise a desktop OOM notice on the operator's screen, and an
+	// absent capability must read as CANNOT MEASURE rather than as a degraded guess - the same rule
+	// this fleet applies to a registry with no bead binding (raised by sysops-leader, 2026-12-04).
+	// Measured cost of getting this wrong: two kills at 21:03:43-44 in the user session while the
+	// fallback was still in place, i.e. two popups on the operator's desktop for a probe whose whole
+	// point was to stop exactly that.
 	const sudoOk = run("sudo", ["-n", "true"]).status === 0;
 	if (!sudoOk) {
-		process.stderr.write("  note: no passwordless sudo - probing in the USER scope, which raises one desktop OOM notice\n");
+		skip(
+			"E1",
+			"cgroup v2 memory.max is enforced",
+			"CANNOT MEASURE on this host: no passwordless sudo, and a --user scope would raise a desktop OOM notice on the operator's screen. Grant passwordless systemd-run or measure elsewhere. This is NOT a negative result.",
+		);
 	}
-	const scopeCmd = sudoOk
-		? ["sudo", "-n", "systemd-run", "--scope", "--quiet", "--unit", scope,
-			"-p", "MemoryMax=96M", "-p", "MemorySwapMax=0", "bash", "-c", script]
-		: ["systemd-run", "--user", "--scope", "--quiet", "--unit", scope,
-			"-p", "MemoryMax=96M", "-p", "MemorySwapMax=0", "bash", "-c", script];
+	const scopeCmd = ["sudo", "-n", "systemd-run", "--scope", "--quiet", "--unit", scope,
+		"-p", "MemoryMax=96M", "-p", "MemorySwapMax=0", "bash", "-c", script];
 	const scopeRun = () => run(scopeCmd[0], scopeCmd.slice(1));
-	let res = scopeRun();
+	// Every statement below is gated on sudoOk: with no measurement there is no verdict, no cache
+	// entry, and no scope to reset.
+	let res = sudoOk ? scopeRun() : { stdout: "", stderr: "", status: 0 };
 	// Retry ONLY when the scope failed to start (it never got to allocate), never after an OOM the
 	// kernel actually performed - a retry after a real kill is a second desktop popup for no news.
-	if (!/oom_kill [1-9]/.test(res.stdout ?? "") && /Failed|failed to start|Bus error/i.test(res.stderr ?? "")) {
+	if (sudoOk && !/oom_kill [1-9]/.test(res.stdout ?? "") && /Failed|failed to start|Bus error/i.test(res.stderr ?? "")) {
 		res = scopeRun();
 	}
-	run(sudoOk ? "sudo" : "systemctl", sudoOk
-		? ["-n", "systemctl", "reset-failed", scope]
-		: ["--user", "reset-failed", scope]);
+	if (sudoOk) run("sudo", ["-n", "systemctl", "reset-failed", scope]);
+	if (sudoOk) {
 	const ok = /oom_kill [1-9]/.test(res.stdout ?? "");
 	try {
 		mkdirSync(dirname(CACHE), { recursive: true });
@@ -320,7 +329,7 @@ if (run("bash", ["-c", "command -v systemd-run"]).status !== 0) {
 		/* a cache that cannot be written is not a failure of the capability */
 	}
 	check("E1", "ENFORCEABLE (OS supervisor): cgroup v2 `MemoryMax` kills an over-limit allocation (oom_kill>=1)", ok, show({ out: (res.stdout ?? "").slice(0, 300), err: (res.stderr ?? "").slice(0, 200) }));
-}
+	}}
 
 // E2: RLIMIT hard limit is not raisable by the child
 const rl = run("bash", ["-c", 'ulimit -v 131072; ulimit -H -v 131072; bash -c "ulimit -v unlimited" 2>&1; echo "exit=$?"']);
