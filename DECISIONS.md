@@ -135,3 +135,29 @@ append an entry after landing a change. A few lines per entry, not an essay.
   outrank an inherited role`, `carries the spawner's PI_PROFILE`).
 - **If reverted:** nothing breaks — this entry records a contract, and the behaviour it describes is
   unchanged either way.
+- **Date:** 2026-12-03
+- **Problem:** bead `swarm-c0l.12` (FT54 follow-up) recorded that a profile cannot restrict
+  project-scope `.pi/skills` and `.pi/extensions`, but left open which boundaries *can* be enforced
+  and by what mechanism. Without measured answers, any later "enforced" claim is unfalsifiable —
+  and the existing ADR-0005 sentence about `defaultProjectTrust: "never"` is stronger than the
+  runtime warrants.
+- **Change:** added `docs/design/project-resource-boundaries.md` (design + measured evidence, an
+  explicit not-enforceable list and a recommendation) and
+  `scripts/verify-project-resource-boundaries.mjs` (20-assertion re-measurement of every claim
+  against the installed Pi). Amended ADR-0005's suppression bullet with the dated correction. No
+  runtime, schema, settings or profile-vocabulary change.
+- **Why this approach:** measuring at the runtime layer (`SettingsManager` + `DefaultResourceLoader`
+  + `resolveProjectTrusted`, the same code the CLI calls) keeps the evidence honest without
+  launching a live Pi lane or touching live state; OS levers are measured in disposable scopes and
+  namespaces. Rejected: adding a vitest case (the package's `node_modules` are absent in this
+  worktree and installing was out of scope), and adding profile fields (the measurement shows the
+  profile's settings arrays cannot reach project scope at all, so a profile field would be a claim
+  with nothing behind it).
+- **Tested:** `node scripts/verify-project-resource-boundaries.mjs` → 20 passed, 0 failed,
+  0 skipped on this host (Pi 1.8.0, kernel 7.2.12, cgroup v2, bwrap 0.12.0). The harness redirects
+  `HOME` to a fixture, so the operator's skill set never enters it. Fails before the change (the
+  script does not exist) and fails on a deliberately inverted expectation (see the design §10 and
+  the lane report); it is not a gate that passes either way.
+- **If reverted:** the package loses its only measurement of the project-resource boundary; the
+  N7 capability gap remains a prose claim, the ADR-0005 correction is lost, and a later Pi change
+  that closes the gap would go unnoticed.

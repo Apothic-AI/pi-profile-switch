@@ -10,6 +10,12 @@ ADR-0001 asserted that Pi has no pre-start filtering seam and therefore chose to
 
 - Settings resource arrays support exclusion patterns and attached absolute paths, enabling whitelists on top of Pi's auto-discovery.
 - Project-level auto-discovery can be fully suppressed by `defaultProjectTrust: "never"`, and selected entries can then be restored via attached absolute paths.
+  **Amended 2026-12-03** (measured, Pi 1.8.0): suppression by `defaultProjectTrust: "never"` holds
+  only while no decision is stored for the directory — a stored `trust.json` decision overrides the
+  settings value, so this is not a gate on its own. The one-run `--no-approve` override is decisive
+  and must be re-applied on every launch. Evidence: `docs/design/project-resource-boundaries.md`
+  §4.3 (assertions P12–P14 in `scripts/verify-project-resource-boundaries.mjs`). The claim above is
+  kept as written, per the record convention that a corrected claim is amended, not rewritten.
 - `PI_CODING_AGENT_DIR` can point Pi at pi-profile's own settings directory while session files stay in their real location.
 - `ctx.reload()` re-reads the on-disk settings and rebuilds the runtime; the session's sessionId, session file, and message history all remain unchanged.
 
