@@ -14,7 +14,7 @@
  *        environment measurements are reported, never silently counted as pass.
  */
 import { spawnSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir, homedir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -36,7 +36,11 @@ if (!process.env.C0L12_BOUNDARY_HOME && !process.argv.includes("--child")) {
 	mkdirSync(home, { recursive: true });
 	const child = spawnSync(process.execPath, [SELF, ...process.argv.slice(2), "--child"], {
 		stdio: "inherit",
-		env: { ...process.env, HOME: home, C0L12_BOUNDARY_HOME: home },
+		// The child HOME is a sandbox that is deleted on exit, so a verdict cached there would
+		// never be found again - the probe would kill a process on every single run. The real
+		// path travels explicitly. (sysops-leader, 2026-12-04: 18 desktop OOM notices.)
+		env: { ...process.env, HOME: home, C0L12_BOUNDARY_HOME: home,
+			C0L12_BOUNDARIES_CACHE: join(homedir(), ".local/state/pi-profile-switch/resource-boundaries.json") },
 	});
 	rmSync(base, { recursive: true, force: true });
 	process.exit(child.status ?? 1);
@@ -229,33 +233,75 @@ check("P15", "NOT ENFORCEABLE (in-session): no removal API exists, while resourc
 const run = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: "utf8", timeout: opts.timeout ?? 60_000, ...opts });
 
 // E1: cgroup v2 memory limit
+//
+// THIS PROBE KILLS A PROCESS ON PURPOSE. A cgroup OOM is announced by gnome-settings-daemon on the
+// operator's desktop ("Device memory is nearly full. ... was forced to stop") unconditionally: it
+// fires on every kernel OOM it observes, with no check of host memory and no gsettings key to
+// silence it. Measured 2026-12-04 by sysops-leader: 18 kills between 20:20 and 20:39 EST, every one
+// a desktop popup, all from repeated runs of this verifier while host memory sat at 15 GiB free.
+//
+// The capability question ("does MemoryMax kill an over-limit allocation?") does not change between
+// runs, so the answer is CACHED per kernel and re-probed only when asked (--reprobe) or when the
+// kernel/cgroup generation changes. One kill per machine instead of one per run: the research keeps
+// its counters and the operator's desktop stops announcing each iteration.
+const CACHE = process.env.C0L12_BOUNDARIES_CACHE
+	|| join(homedir(), ".local/state/pi-profile-switch/resource-boundaries.json");
+const kernelRelease = (() => {
+	try {
+		return run("uname", ["-r"]).stdout.trim() || "unknown";
+	} catch {
+		return "unknown";
+	}
+})();
+const probeKey = `e1:${kernelRelease}:${existsSync("/sys/fs/cgroup/cgroup.controllers") ? "v2" : "v1"}`;
+let cachedE1 = null;
+try {
+	cachedE1 = JSON.parse(readFileSync(CACHE, "utf8"))[probeKey] ?? null;
+} catch {
+	cachedE1 = null;
+}
+const REPROBE = process.argv.includes("--reprobe");
+
 if (run("bash", ["-c", "command -v systemd-run"]).status !== 0) {
 	skip("E1", "cgroup v2 memory.max is enforced", "systemd-run not installed");
+} else if (cachedE1 && !REPROBE) {
+	check(
+		"E1",
+		`ENFORCEABLE (OS supervisor): cgroup v2 \`MemoryMax\` kills an over-limit allocation - CACHED ${cachedE1.at} for kernel ${kernelRelease}; --reprobe to re-run (the probe itself raises a desktop OOM notice)`,
+		cachedE1.ok === true,
+		show({ cached: cachedE1 }),
+	);
 } else {
 	const script = [
 		'CG=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)',
 		'node -e "const a=[];for(let i=0;i<400;i++){const b=Buffer.allocUnsafe(1048576);b.fill(1);a.push(b)}" 2>/dev/null',
 		'tr "\\n" " " < "$CG/memory.events"',
 	].join("; ");
-	// One retry: under system load the scope can fail to start before the limit is
-	// exercised, which says nothing about whether the kernel enforces it.
-	//
-	// The scope is NAMED and RESET after the test. An OOM-killed scope is left in the failed
-	// state by systemd, so an unnamed scope per run turns `systemctl --user list-units
-	// --failed` into a counter that climbs every time this verifier runs — measured 2026-12-04:
-	// 17 failed run-*.scope units, Result=oom-kill, all from this script's E1. A red that is a
-	// fixture trains a reader to scroll past red, which is the same defect as a gate that fails
-	// for the wrong reason. (Reported by overlord, attributed and confirmed by the leader.)
+	// The scope is NAMED and RESET after the test: an OOM-killed scope is left failed by systemd, so
+	// an unnamed scope per run turns `systemctl --user list-units --failed` into a counter that
+	// climbs every time this verifier runs (measured 2026-12-04: 17 failed run-*.scope units, all
+	// Result=oom-kill, all from E1). A red that is a fixture trains a reader to scroll past red.
 	const scope = `resource-boundary-e1-${process.pid}.scope`;
 	const scopeArgs = ["--user", "--scope", "--quiet", "--unit", scope,
 		"-p", "MemoryMax=96M", "-p", "MemorySwapMax=0", "bash", "-c", script];
 	let res = run("systemd-run", scopeArgs);
-	if (!/oom_kill [1-9]/.test(res.stdout ?? "")) {
+	// Retry ONLY when the scope failed to start (it never got to allocate), never after an OOM the
+	// kernel actually performed - a retry after a real kill is a second desktop popup for no news.
+	if (!/oom_kill [1-9]/.test(res.stdout ?? "") && /Failed|failed to start|Bus error/i.test(res.stderr ?? "")) {
 		res = run("systemd-run", scopeArgs);
 	}
-	// Clear the scope's own failed state; nothing else is touched, and the unit name is ours.
 	run("systemctl", ["--user", "reset-failed", scope]);
-	check("E1", "ENFORCEABLE (OS supervisor): cgroup v2 `MemoryMax` kills an over-limit allocation (oom_kill>=1)", /oom_kill [1-9]/.test(res.stdout ?? ""), show({ out: (res.stdout ?? "").trim().slice(-120), err: (res.stderr ?? "").trim().slice(-120), status: res.status }));
+	const ok = /oom_kill [1-9]/.test(res.stdout ?? "");
+	try {
+		mkdirSync(dirname(CACHE), { recursive: true });
+		let all = {};
+		try { all = JSON.parse(readFileSync(CACHE, "utf8")); } catch { all = {}; }
+		all[probeKey] = { ok, at: new Date().toISOString(), kernel: kernelRelease };
+		writeFileSync(CACHE, `${JSON.stringify(all, null, 2)}\n`);
+	} catch {
+		/* a cache that cannot be written is not a failure of the capability */
+	}
+	check("E1", "ENFORCEABLE (OS supervisor): cgroup v2 `MemoryMax` kills an over-limit allocation (oom_kill>=1)", ok, show({ out: (res.stdout ?? "").slice(0, 300), err: (res.stderr ?? "").slice(0, 200) }));
 }
 
 // E2: RLIMIT hard limit is not raisable by the child
