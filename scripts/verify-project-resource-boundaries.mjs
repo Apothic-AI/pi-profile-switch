@@ -274,7 +274,8 @@ if (run("bash", ["-c", "command -v systemd-run"]).status !== 0) {
 } else {
 	const script = [
 		'CG=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)',
-		'node -e "const a=[];for(let i=0;i<400;i++){const b=Buffer.allocUnsafe(1048576);b.fill(1);a.push(b)}" 2>/dev/null',
+		// Absolute node path: a SYSTEM scope runs with sudo's PATH, which need not carry node.
+		`${process.execPath} -e "const a=[];for(let i=0;i<400;i++){const b=Buffer.allocUnsafe(1048576);b.fill(1);a.push(b)}" 2>/dev/null`,
 		'tr "\\n" " " < "$CG/memory.events"',
 	].join("; ");
 	// The scope is NAMED and RESET after the test: an OOM-killed scope is left failed by systemd, so
@@ -282,15 +283,32 @@ if (run("bash", ["-c", "command -v systemd-run"]).status !== 0) {
 	// climbs every time this verifier runs (measured 2026-12-04: 17 failed run-*.scope units, all
 	// Result=oom-kill, all from E1). A red that is a fixture trains a reader to scroll past red.
 	const scope = `resource-boundary-e1-${process.pid}.scope`;
-	const scopeArgs = ["--user", "--scope", "--quiet", "--unit", scope,
-		"-p", "MemoryMax=96M", "-p", "MemorySwapMax=0", "bash", "-c", script];
-	let res = run("systemd-run", scopeArgs);
+	// A SYSTEM scope, not `--user`, and that is the whole point (sysops-leader, 2026-12-04):
+	// gnome-settings-daemon learns about OOM kills over the SESSION bus - it holds no netlink or
+	// /dev/kmsg access (CapEff=0) and appears only on `busctl --user`, never `busctl --system`. Every
+	// kill it sees becomes a desktop popup ("Device memory is nearly full. ... was forced to stop")
+	// with no gsettings key to silence it. A scope created by `sudo systemd-run` lives in the SYSTEM
+	// manager, so its oom-kill result never reaches the session bus. That removes even the one popup
+	// per machine that caching alone still allowed.
+	const sudoOk = run("sudo", ["-n", "true"]).status === 0;
+	if (!sudoOk) {
+		process.stderr.write("  note: no passwordless sudo - probing in the USER scope, which raises one desktop OOM notice\n");
+	}
+	const scopeCmd = sudoOk
+		? ["sudo", "-n", "systemd-run", "--scope", "--quiet", "--unit", scope,
+			"-p", "MemoryMax=96M", "-p", "MemorySwapMax=0", "bash", "-c", script]
+		: ["systemd-run", "--user", "--scope", "--quiet", "--unit", scope,
+			"-p", "MemoryMax=96M", "-p", "MemorySwapMax=0", "bash", "-c", script];
+	const scopeRun = () => run(scopeCmd[0], scopeCmd.slice(1));
+	let res = scopeRun();
 	// Retry ONLY when the scope failed to start (it never got to allocate), never after an OOM the
 	// kernel actually performed - a retry after a real kill is a second desktop popup for no news.
 	if (!/oom_kill [1-9]/.test(res.stdout ?? "") && /Failed|failed to start|Bus error/i.test(res.stderr ?? "")) {
-		res = run("systemd-run", scopeArgs);
+		res = scopeRun();
 	}
-	run("systemctl", ["--user", "reset-failed", scope]);
+	run(sudoOk ? "sudo" : "systemctl", sudoOk
+		? ["-n", "systemctl", "reset-failed", scope]
+		: ["--user", "reset-failed", scope]);
 	const ok = /oom_kill [1-9]/.test(res.stdout ?? "");
 	try {
 		mkdirSync(dirname(CACHE), { recursive: true });
