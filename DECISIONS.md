@@ -161,3 +161,103 @@ append an entry after landing a change. A few lines per entry, not an essay.
 - **If reverted:** the package loses its only measurement of the project-resource boundary; the
   N7 capability gap remains a prose claim, the ADR-0005 correction is lost, and a later Pi change
   that closes the gap would go unnoticed.
+
+### 2026-12-04 — one package state, one diagnostic code (swarm-iq2)
+
+- **Date:** 2026-12-04
+- **Problem:** five different facts produced one line: an installed package that declares nothing, one whose
+  declared entry is missing, one whose entry a filter removed, one configured but never installed, and one
+  nothing configures, all reported as `unknown-reference` — "unknown extension … no installed package … matches
+  it. Install the extension or correct the reference". The sentence is false for an installed package, and the
+  remedy it names is wrong for every case but the last. The `empty-package` code that was supposed to carry the
+  first case was unreachable: Pi surfaces a package only through a resource it produced, discovery kept only
+  packages with `known` entries, so every package that entered the model had `filteredOut === true`.
+- **Change:** discovery carries every configured user-scope source, with `installed` and `declaredPatterns` read
+  from `listConfiguredPackages()` and the package's own manifest, and `root` optional. `empty-package` states the
+  install root and the declared patterns; `not-installed` is new for a configured source with no install;
+  `unknown-reference` is narrowed to a reference nothing configures. An exclusion-only reference no longer
+  reports `empty-package` for a package that ships nothing, but still reports `filtered-by-settings`.
+- **Why this approach:** the facts come from Pi's own resolution and the package's manifest rather than from
+  inferring intent, and each code answers exactly one question, so a reader can filter on it. Rejected: keeping
+  one code and varying the message (a code is what status output and tests assert on, and the brief's defect is
+  precisely that one code answered two questions); reading a generated instance's derived `[]` as intent (would
+  relabel the beads fault as "not a fault", the failure `8852a1a4e` exists to prevent); silencing the complement
+  case entirely (would hide the real beads-extension filter fault, which still loses a lane's extension).
+- **Tested:** `npx vitest run test/extension-discovery.test.ts test/profile-resolver.test.ts` → 41 + 99 passed.
+  Full suite: 1030 passed, 2 failed — both failures reproduce identically with this change stashed
+  (`test/resource-selection-docs.test.ts` internal link to the absent `docs/adr/0020-…`;
+  `test/openspec-change-tasks.test.ts` unticked task 4.1 in `2026-12-03-negated-glob-grammar-compat`). Live
+  read-only probe: the real `~/.pi/agent` with the fleet's `!**/*pi-core-tps-stats*` reference selects 38 entries
+  and emits no diagnostic; a generated instance still reports `filtered-by-settings` for `pi-beads-extension` and
+  `@99percentpeople/pi-thinking-fold`, both truthfully (the first self-heals on regeneration, the second is the
+  recorded derived-`[]` trade-off). `npx tsc --noEmit` blocked only by the pre-existing missing
+  `@earendil-works/pi-ai/compat` fixture dependency.
+- **If reverted:** an installed package with no extension goes back to being reported as "unknown extension … no
+  installed package matches it", the `empty-package` code goes back to being unreachable, and a profile that names
+  a configured-but-uninstalled source loses the distinction between "install it" and "fix the reference".
+
+### 2026-12-04 — a space-local skill root is not governed by a fleet-wide allowlist (SWARM-9CTE)
+
+- **Date:** 2026-12-04
+- **Problem:** three stacked gates hid a skill that was installed, readable and referenced by its space. A
+  profile's `skills` list is a fleet-wide allowlist over discovery, so a space-local copy
+  (`~/.sysops/skills/<name>`) was never in the reference vocabulary at all; and a same-name fleet copy
+  (`~/.agents/skills/<name>`) was materialised as an explicit `-<path>` denial by the "deny everything not
+  selected" generator. Both failed **silently**: the generated settings and the injected skill list looked
+  complete, and nothing named what had been left out. The counts did not reconcile either ("163 scanned, 19
+  allowlisted, 17 surfaced, 19 injected") because no surface named its population.
+- **Change:** `space-skills.ts` resolves the lane's space root (nearest ancestor carrying BOTH
+  `.pi/launch.env` — the marker `pil` reads — and `AGENTS.md`, the two files `spaces/AGENTS.md` names as
+  the space contract) and its `skills/` directory. `discoverSkills` loads that root with Pi's own
+  `loadSkillsFromDir`, tags the entries `scope: "space"`, and merges them **space-first**: a same-name fleet
+  entry is replaced, and its path is recorded as `shadowedFilePath`. The resolver appends space skills to the
+  selection after profile expansion and before overlay narrowing (so `/profile disable skill:<name>` still
+  works); the settings generator emits the space path as an **allow** and the shadowed fleet path as a
+  **denial**. A new `skill-selection-report.ts` accounts for every entry: `scanned = surfaced + unsurfaced`,
+  each surfaced entry names its route (`profile-allowlist`, `auto-discovered`, `space-local`,
+  `package-allowlist`, `native`), each unsurfaced one names its reason, and superseded fleet copies are
+  counted separately. The report is written to `skill-selection.json` and rendered by `/profile status`.
+- **Why this approach:** the decision has to be *space-scoped*, not a hand-maintained name list — two lanes on
+  different spaces must see different space-local sets from the same profile file. Deriving the root from the
+  cwd's own space marker does that with no profile edit and no fleet-wide grant; the space is the more specific
+  scope, so space-first precedence matches Pi's own project-over-user rule. Chosen over (a) adding every space
+  skill to each profile (fleet-wide grant for a space procedure, and the next space repeats the omission), (b)
+  only lifting the denial (omission is not enumeration: the path must be positively allowed or Pi never scans
+  it), and (c) using the pi-hermes-memory `project-skill-discovery` handler (it works, but it is an extension
+  side-channel with different rules; the rule now lives in the selector, and the hermes route is documented as
+  intentional below).
+- **The pi-hermes-memory bypass is intentional, and now documented:** that extension contributes
+  `~/.pi/agent/pi-hermes-memory/skills` (global procedural memory it writes itself) and
+  `~/.pi/agent/projects-memory/<space>/skills` (space-scoped) after profile discovery. It is memory the
+  extension owns, not a profile-selectable capability, and closing it would break the extension's own
+  `/memory-skills` contract. The report states this caveat in `notes` so the two routes are visible instead of
+  silent; there is one rule — fleet allowlist for fleet resources, space scope for space resources, extension
+  memory for extension memory.
+- **Tested against (instrument first):** the discovery probe used Pi's real loader, not a grep; counts were
+  JSON-parsed. Baseline before the change: `discoverSkills` at `~/.sysops`, `~/.overlord` and a yellowstone
+  worktree all returned 145 user-scope entries, flyio resolving to
+  `~/.agents/skills/flyio-account-migration/SKILL.md`, and the string `sysops` appearing in none of the six
+  newest instance arrays. After the change the same probe returns the space entry for the owning space only;
+  the generated array contains `/home/bitnom/.sysops/skills/flyio-account-migration/SKILL.md` as an allow and
+  `-/home/bitnom/.agents/skills/flyio-account-migration/SKILL.md` as a denial. Tests carry positive controls:
+  one known allow and one known denial must both be counted (`test/space-skills.test.ts`,
+  `test/skill-selection-report.test.ts`). The instrument lesson generalises: a text pattern anchored `^-` can
+  never match a JSON array element (`  "-/path"`), so an instrument that counts serialisation with grep reports
+  a confident zero — parse the format you are measuring, and make something known-positive pass through it.
+- **If reverted:** space-local skills go back to being invisible in the lane that owns them, a same-name fleet
+  copy silently wins over the space copy, and the unsurfaced population becomes undisclosed again — the next
+  space-local install repeats the silent omission. The report is also the only place the two visibility routes
+  are reconciled, so reverting it restores the unreconciling arithmetic.
+
+### 2026-12-04 — a space skill is a LIVE root, not a generation-time snapshot (SWARM-5VSJ)
+
+- **Date:** 2026-12-04
+- **Problem:** the SWARM-9CTE claim ("verified on two real lanes … space-scoping") did not survive a probe. Three observations, kept apart because they were previously conflated:
+  1. **The space walk scanned correctly; the persisted allow was a per-file snapshot.** `discoverSkills` found the space skill at generation and the generator wrote that `SKILL.md` path as an allow. A skill installed into the space AFTER the lane was generated — the sysops probe — was absent from a freshly started Pi even though `skillSelection.spaceRoot` recorded the space root and the scan counted 145 skills. Measured: old code, probe created after generation, `pi -p --no-session` against a copy of that instance → 20 names, probe ABSENT; new code, same timing → 21 names, probe PRESENT. `<space>/skills` is not a native Pi root, so a file-level allow cannot see a later file.
+  2. **Same-realpath collision.** In the `~/.overlord` space the generator wrote `/home/bitnom/.overlord/skills/llm-provider-benchmark/SKILL.md` as an allow AND `-/home/bitnom/.agents/skills/llm-provider-benchmark/SKILL.md` as a denial. `realpath()` of both is the same file, because the fleet path is a symlink to the space path, and the report asserted the space copy won "because the fleet path is denied" — a precedence the generator never established. On this Pi build the skill surfaced anyway (14 names, `llm-provider-benchmark` present), so the claimed runtime "denial wins" effect did NOT reproduce; the contradiction and the false report note are the defect. The same collision was present for `overlord-operations` and `subrouter-provider-pin`.
+  3. **The claimed 13+ entry variance was not run-to-run nondeterminism.** `launch-A5sKGR` is a LEADER instance (19 resolved skills, 154 entries); `launch-GRaiL7` is WORKER (7 resolved, 166). 166−154 = 12 fewer denials, exactly the leader profile's 12 extra selections; `flyio-account-migration` has no denial there because the leader *selects* it. Two consecutive generations from identical inputs (separate processes, same runtime dir) produced byte-identical settings and pi-profile. Discovery order still leaked filesystem order into the array, so determinism is now guaranteed by canonical sorting rather than by a stable readdir.
+- **Change:** `spaceSkillEntries` (settings-generator.ts) emits the space's **skills directory** as an allow whenever the lane has a space — even when zero skills were scanned and even when the directory does not exist yet — and denies space skills the plan did not select. It emits the shadow denial only when the fleet path's realpath differs; a same-realpath alias becomes a `SkillSelectionCollision` and no denial. A user's own `-` exclusion naming the same file is reported as `same-realpath-user-exclusion` and left as written. Generated entries are canonically sorted (allows, then denials, each sorted) so readdir order cannot reach the output. `skill-selection-report.ts` records `spaceRootWalked`, `spaceSkillsDir`, `collisions`, `sameRealpath` on superseded entries, states "no space" vs "space with no skills/ directory", and sorts its lists. `/profile status` renders the root/dir, the collision resolution, and the same-realpath case. `bin/pi-profile.ts` and `switch-profile.ts` pass the resolved directory (not an existence-filtered list) for the default profile.
+- **Why this approach:** a directory allow is the only representation Pi re-scans without a regeneration. Rejected: keeping per-file allows and re-generating on every Pi start (a lane's settings are fixed at launch, and the ephemeral probe starts Pi against a generated instance); lifting the denial while leaving the path implicit (omission is not enumeration); and calling the instance variance "nondeterminism" (it is a profile difference, and a fix aimed at it would have chased the wrong input). The same-realpath rule is applied only to generated denials; a user's explicit exclusion is reported, not overridden, because that is the user's intent.
+- **Named defect in the previous lane's tests:** `test/space-skills.test.ts` › "positively enumerates the space path as an ALLOW and denies the shadowed fleet path" asserted a per-file allow. That property is satisfied by the generation-time snapshot and is blind to the actual failure (a skill installed later, or a fresh Pi); it passed while the feature did not work, so it is part of the defect, not evidence for the feature. The "same-name space copy wins …" test also never covered a symlink alias, so the collision was untested. Both were strengthened, not weakened: the allow must be the directory, a late skill must fall inside an allowed root, the alias must emit no denial plus a reported collision, discovery order is reversed and must not change the output, and a second generation into the same dir must be byte-identical.
+- **Tested against (instrument first):** old code extracted with `git archive HEAD` (0 occurrences of `spaceSkillsDir`), new code from the worktree; both launched from the space root with the probe absent, the instance copied out of the swept instances root before the probe was restored, then `PI_CODING_AGENT_DIR=<copy> pi -p --no-session -t read,ls,find,grep --mode json` with the probe name NEVER in the prompt. Worktree: old 20 names/probe absent, new 21/probe present. `~/.overlord`, private `PI_PROFILE_SWITCH_DIR` so no cross-lane instance race: old 170 entries with allow+deny sharing one realpath, no collisions; new 165 entries with the space dir as the only allow, no same-realpath denial, 3 reported collisions, and a Pi cell showing `llm-provider-benchmark`, `overlord-operations` and `subrouter-provider-pin` surfaced while the worktree probe stayed absent (isolation). Determinism: two separate processes into one runtime dir → 167/167 identical entries and identical `skill-selection.json`; report reconciles (scanned 146 = surfaced 8 + unsurfaced 138) and the probe is `via: "space-local"`. `npx vitest run` → 2 pre-existing failures only (`test/openspec-change-tasks.test.ts` unticked task, `test/resource-selection-docs.test.ts` missing ADR link); `npx tsc --noEmit` → only the pre-existing missing `@earendil-works/pi-ai/compat` fixture dependency (the previous lane's `DiscoveredExtensions` type import was also missing and is fixed).
+- **If reverted:** a space skill installed after a lane's launch is invisible in that space again (the sysops probe result), the generator again writes mutually negating allow/deny for a symlinked fleet skill while the report asserts a precedence it does not establish, and entry order goes back to readdir order, so "every exclusion has a reason" describes a different array each run.

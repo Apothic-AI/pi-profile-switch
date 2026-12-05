@@ -159,13 +159,14 @@ describe("generateRuntimeDir (named profile selection)", () => {
 		const result = await generateRuntimeDir(plan, { agentDir: fixture.agentDir, discovery });
 		const settings = await generatedSettings(result.runtimeDir);
 
+		// Canonical order: allows first, then denials, each sorted (SWARM-5VSJ).
 		expect(settings.skills).toEqual([
-			path.join(fixture.agentDir, "skills", "kept-skill", "SKILL.md"),
 			"!skills/**",
 			"+skills/kept-skill",
+			path.join(fixture.agentDir, "skills", "kept-skill", "SKILL.md"),
 			`-${path.join(result.runtimeDir, "skills", "absolute-hidden", "SKILL.md")}`,
-			"-~/.pi-test-agent-hidden/SKILL.md",
 			"-skills/relative-hidden/SKILL.md",
+			"-~/.pi-test-agent-hidden/SKILL.md",
 		]);
 	});
 
@@ -849,10 +850,11 @@ describe("independent per-kind materialization (fix-undeclared-resource-filterin
 			discovery: { skills: [], packages: [] },
 		});
 
+		// Canonical order: denials sorted by path (SWARM-5VSJ).
 		expect((await generatedSettings(result.runtimeDir)).skills).toEqual([
+			`-${agentsSkill("secret-skill").filePath}`,
 			`-${path.join(result.runtimeDir, "skills", "beta-skill", "SKILL.md")}`,
 			`-${path.join(fixture.agentDir, "skills", "beta-skill", "SKILL.md")}`,
-			`-${agentsSkill("secret-skill").filePath}`,
 		]);
 	});
 

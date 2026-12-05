@@ -108,6 +108,8 @@ describe("discoverImplicitExtensions", () => {
 				source: "npm:pi-web-access",
 				root: pkg.root,
 				entries: [path.join(pkg.root, "index.ts")],
+				installed: true,
+				declaredPatterns: ["./index.ts"],
 				filteredOut: false,
 				deliberatelyDisabled: false,
 			},
@@ -127,6 +129,8 @@ describe("discoverImplicitExtensions", () => {
 				source: "npm:pi-web-access",
 				root: pkg.root,
 				entries: [path.join(pkg.root, "dist", "index.js")],
+				installed: true,
+				declaredPatterns: ["./dist"],
 				filteredOut: false,
 				deliberatelyDisabled: false,
 			},
@@ -164,22 +168,33 @@ describe("discoverImplicitExtensions", () => {
 		]);
 	});
 
-	it("skips skills-only packages and packages that are not installed", async () => {
+	it("carries skills-only and not-installed packages as states, without advertising entries", async () => {
 		await addPackage("pi-skills", {});
 		await addConfiguredPackages(["npm:pi-ghost", path.join(fixture.root, "absent")]);
 
 		const result = await discoverImplicitExtensions({ cwd: fixture.cwd, agentDir: fixture.agentDir });
 
-		expect(result.packages).toEqual([]);
+		// Nothing is selectable as an entry: these packages ship no extension.
+		expect(result.packages.every((pkg) => pkg.entries.length === 0)).toBe(true);
+		// But each must still be answerable, with the state that makes its
+		// diagnosis truthful: installed-but-empty is a fact about the package, and
+		// not-installed is a fact about the resolver.
+		expect(result.packages.map((pkg) => [pkg.name, pkg.installed, pkg.declaredPatterns])).toEqual([
+			["pi-skills", true, []],
+			["pi-ghost", false, []],
+			[path.join(fixture.root, "absent"), false, []],
+		]);
 	});
 
-	it("skips declared entries missing on disk", async () => {
+	it("carries a package whose declared entry is missing on disk as an empty package", async () => {
 		const pkg = await addPackage("pi-partial", { extensions: ["./index.ts"] });
 		await rm(path.join(pkg.root, "index.ts"));
 
 		const result = await discoverImplicitExtensions({ cwd: fixture.cwd, agentDir: fixture.agentDir });
 
-		expect(result.packages).toEqual([]);
+		expect(result.packages.map((entry) => ({ name: entry.name, entries: entry.entries, declared: entry.declaredPatterns }))).toEqual([
+			{ name: "pi-partial", entries: [], declared: ["./index.ts"] },
+		]);
 	});
 
 	it("falls back to the source-derived name when the manifest has none", async () => {
@@ -197,14 +212,19 @@ describe("discoverImplicitExtensions", () => {
 		expect(result.packages[0]?.name).toBe("pi-noname");
 	});
 
-	it("does not advertise a local source that resolves to a bare directory", async () => {
+	it("does not advertise a local source that resolves to a bare directory as an entry", async () => {
 		const dir = path.join(fixture.root, "not-a-package");
 		await mkdir(dir, { recursive: true });
 		await addConfiguredPackages([dir]);
 
 		const result = await discoverImplicitExtensions({ cwd: fixture.cwd, agentDir: fixture.agentDir });
 
-		expect(result.packages).toEqual([]);
+		// A directory with no manifest and no index file ships nothing, so it
+		// offers no selectable entry — but it is still carried as installed, so a
+		// profile that names it is told why instead of "unknown extension".
+		expect(result.packages.map((pkg) => ({ name: pkg.name, entries: pkg.entries, installed: pkg.installed }))).toEqual([
+			{ name: dir, entries: [], installed: true },
+		]);
 	});
 
 	it("discovers loose files by filename stem, .ts preferred over a .js sibling", async () => {
@@ -528,6 +548,123 @@ describe("local extension reference diagnostics", () => {
 		const file = path.join(fixture.root, "loop.ts");
 		await symlink(file, file);
 		await expect(extensions.select([file])).rejects.toMatchObject({ code: "ELOOP" });
+	});
+});
+
+// swarm-iq2. "This package is empty" and "I could not resolve this entry" were
+// one line, one code, one remedy. Each case below asserts the code AND the
+// evidence in the message, because a distinct code that still says "declares no
+// extension entries" about an uninstalled package would keep the old confusion.
+describe("package state diagnostics: one fact, one code (swarm-iq2)", () => {
+	it("reports an installed package that declares no extensions as empty-package", async () => {
+		await addPackage("pi-hollow", {});
+		const extensions = await discoverExtensions({ cwd: fixture.cwd, agentDir: fixture.agentDir });
+
+		const result = await extensions.select(["pi-hollow"]);
+
+		expect(result.entries).toEqual([]);
+		expect(result.diagnostics).toHaveLength(1);
+		const diagnostic = result.diagnostics?.[0];
+		expect(diagnostic?.code).toBe("empty-package");
+		expect(diagnostic?.message).toContain('package "pi-hollow" is installed at');
+		expect(diagnostic?.message).toContain('declares no "pi.extensions" entries');
+		// The package is installed, so nothing may say the resolver failed to find it.
+		expect(diagnostic?.message).not.toContain("unknown extension");
+		expect(diagnostic?.message).not.toContain("not installed");
+	});
+
+	it("reports declared entries that exist nowhere on disk as empty-package, naming the patterns", async () => {
+		const pkg = await addPackage("pi-partial", { extensions: ["./index.ts"] });
+		await rm(path.join(pkg.root, "index.ts"));
+		const extensions = await discoverExtensions({ cwd: fixture.cwd, agentDir: fixture.agentDir });
+
+		const result = await extensions.select(["pi-partial"]);
+
+		const diagnostic = result.diagnostics?.[0];
+		expect(diagnostic?.code).toBe("empty-package");
+		// What it declared is the evidence a reader needs; "declares nothing"
+		// would be false here.
+		expect(diagnostic?.message).toContain("./index.ts");
+		expect(diagnostic?.message).toContain("none of its declared extension entries exist");
+	});
+
+	it("reports a configured package that was never installed as not-installed, not as empty", async () => {
+		await addConfiguredPackages(["npm:pi-ghost"]);
+		const extensions = await discoverExtensions({ cwd: fixture.cwd, agentDir: fixture.agentDir });
+
+		for (const reference of ["pi-ghost", "npm:pi-ghost"]) {
+			const result = await extensions.select([reference]);
+			const diagnostic = result.diagnostics?.[0];
+			expect(diagnostic?.code).toBe("not-installed");
+			expect(diagnostic?.message).toContain("is configured");
+			expect(diagnostic?.message).toContain("not installed on disk");
+			// The whole point: an unresolved entry must not read as an empty package.
+			expect(diagnostic?.message).not.toContain("declares no");
+			expect(diagnostic?.message).not.toContain("is installed at");
+		}
+	});
+
+	it("reports a reference nothing configures as unknown-reference", async () => {
+		const extensions = await discoverExtensions({ cwd: fixture.cwd, agentDir: fixture.agentDir });
+
+		const result = await extensions.select(["pi-nobody-configured-this"]);
+
+		expect(result.diagnostics?.[0].code).toBe("unknown-reference");
+		expect(result.diagnostics?.[0].message).toContain("unknown extension");
+	});
+
+	it("control: the four states stay four codes, and none of the unresolved ones passes as empty", async () => {
+		await addPackage("pi-hollow", {});
+		await addConfiguredPackages(["npm:pi-ghost"]);
+		const extensions = await discoverExtensions({ cwd: fixture.cwd, agentDir: fixture.agentDir });
+
+		const codes = new Map<string, string>();
+		for (const reference of ["pi-hollow", "pi-ghost", "pi-nobody-configured-this"]) {
+			const result = await extensions.select([reference]);
+			expect(result.entries).toEqual([]);
+			expect(result.diagnostics).toHaveLength(1);
+			codes.set(reference, result.diagnostics?.[0].code ?? "<none>");
+		}
+		// `filtered-by-settings` is the fourth state and is covered above; the four
+		// must be pairwise distinct, which is what stops one fact reading as another.
+		expect(new Set(codes.values()).size).toBe(3);
+		expect([...codes.values()]).toEqual(["empty-package", "not-installed", "unknown-reference"]);
+	});
+
+	it("an exclusion-only glob reports a filtered-out entry but not a package that ships nothing", async () => {
+		// The observed startup noise: profiles declare `!**/*pi-core-tps-stats*`,
+		// which minimatch reads as "everything except that name", so every
+		// entryless package in the agent dir could be diagnosed as if the profile
+		// had asked for it. An exclusion-only selection carries everything else,
+		// so a package with nothing to load loses nothing — while a package whose
+		// shipped entry a filter removed does lose behaviour, and stays reported.
+		await addPackage("pi-hollow", {});
+		await addPackage("pi-live", { extensions: ["./index.ts"] });
+		await addPackage("pi-filtered", { extensions: ["./index.ts"] });
+		await setConfiguredPackages([
+			"npm:pi-hollow",
+			"npm:pi-live",
+			{ source: "npm:pi-filtered", extensions: ["missing.ts"] },
+		]);
+		const extensions = await discoverExtensions({ cwd: fixture.cwd, agentDir: fixture.agentDir });
+
+		const negated = await extensions.select(["!**/*pi-excluded*"]);
+		expect(negated.diagnostics?.map((issue) => [issue.code, issue.message.includes("pi-filtered")])).toEqual([
+			["filtered-by-settings", true],
+		]);
+		expect(negated.diagnostics?.some((issue) => issue.message.includes("pi-hollow"))).toBe(false);
+		// Selection is untouched: the non-excluded entry is still taken.
+		expect(negated.entries.map((entry) => entry.id)).toEqual(["pi-live"]);
+
+		// Positive control: naming the family diagnoses both states, so the
+		// exclusion rule narrows which packages are reported, never which facts.
+		const positive = await extensions.select(["pi-*"]);
+		expect(positive.diagnostics).toContainEqual(
+			expect.objectContaining({ code: "empty-package", reference: "pi-*", message: expect.stringContaining("pi-hollow") }),
+		);
+		expect(positive.diagnostics).toContainEqual(
+			expect.objectContaining({ code: "filtered-by-settings", reference: "pi-*", message: expect.stringContaining("pi-filtered") }),
+		);
 	});
 });
 

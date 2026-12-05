@@ -39,10 +39,20 @@ export interface DiscoveredPackage {
 	/** The source string exactly as configured in the user's settings
 	 *  (e.g. "npm:pi-web-access"); accepted as a reference alias. */
 	source: string;
-	/** Absolute install/local root of the package. */
-	root: string;
+	/** Absolute install/local root of the package; undefined when the source is
+	 *  configured but not installed on disk (nothing resolved it). */
+	root?: string;
 	/** Absolute paths of the package's enabled extension entries. */
 	entries: string[];
+	/** False when the source is configured in settings but no install exists on
+	 *  disk. This is the "I could not resolve your entry" fact, and it is not a
+	 *  property of the package at all — the package was never found, so it must
+	 *  never be reported as empty. */
+	installed: boolean;
+	/** The raw `package.json#pi.extensions` patterns, whether or not any of them
+	 *  matched a file. Present so an empty package can say what it declared
+	 *  instead of asserting that it declared nothing. */
+	declaredPatterns: string[];
 	/** True when the package declares extension entries that exist on disk but
 	 *  none of them survived filtering (a settings package entry, or the
 	 *  manifest's own patterns). Distinguishes "every entry was filtered out"
@@ -121,6 +131,17 @@ function looksLikePath(reference: string): boolean {
 	);
 }
 
+/** Selectable ID of one entry of a package: the package name when it is the
+ *  only entry, otherwise the entry's path relative to the package root. More
+ *  than one entry means Pi resolved files on disk, so a root is always present
+ *  — an uninstalled package has no entries at all. */
+function packageEntryId(pkg: DiscoveredPackage, entryPath: string): string {
+	if (pkg.entries.length === 1) return pkg.name;
+	const root = pkg.root;
+	if (root === undefined) return `${pkg.name}:${toPosix(entryPath)}`;
+	return `${pkg.name}:${toPosix(path.relative(root, entryPath))}`;
+}
+
 export class DiscoveredExtensions {
 	readonly #packages: readonly DiscoveredPackage[];
 	readonly #local: readonly DiscoveredLocalExtension[];
@@ -138,7 +159,7 @@ export class DiscoveredExtensions {
 		}
 		for (const pkg of packages) {
 			for (const entryPath of pkg.entries) {
-				const id = pkg.entries.length === 1 ? pkg.name : `${pkg.name}:${toPosix(path.relative(pkg.root, entryPath))}`;
+				const id = packageEntryId(pkg, entryPath);
 				if (entries.has(id)) {
 					this.#warnings.push(
 						`extension id "${id}" is provided by both a local file and package "${pkg.source}"; the local file wins — reference the package as "${pkg.source}"`,
@@ -175,7 +196,7 @@ export class DiscoveredExtensions {
 
 	#packageEntries(pkg: DiscoveredPackage): SelectedExtension[] {
 		return pkg.entries.map((entryPath) => {
-			const id = pkg.entries.length === 1 ? pkg.name : `${pkg.name}:${toPosix(path.relative(pkg.root, entryPath))}`;
+			const id = packageEntryId(pkg, entryPath);
 			const existing = this.#entries.get(id);
 			if (existing !== undefined && existing.entry === entryPath) return existing;
 			return { id, entry: entryPath, origin: "package" };
@@ -229,6 +250,15 @@ export class DiscoveredExtensions {
 
 		for (const reference of references) {
 			if (reference.includes("*") || reference.includes("?")) {
+				// A negated glob is an exclusion: it names no package, and the names it
+				// matches are only those it failed to exclude. Reporting a package that
+				// ships no extension under it would blame a package the profile never
+				// asked for *and* lose nothing — which is the noise that started this
+				// (every entryless package in the agent dir). A package whose shipped
+				// entry was filtered out is different: an exclusion-only selection
+				// carries everything else, so its absence silently removes behaviour
+				// the profile meant to keep, and that stays reported.
+				const negated = reference.startsWith("!");
 				let matched = 0;
 				for (const name of names) {
 					if (!minimatch(name, reference)) continue;
@@ -237,7 +267,7 @@ export class DiscoveredExtensions {
 					const entry = this.#entries.get(name);
 					if (pkg !== undefined && pkg.name === name) {
 						const pkgEntries = this.#packageEntries(pkg);
-						if (pkgEntries.length === 0) {
+						if (pkgEntries.length === 0 && (!negated || pkg.filteredOut)) {
 							const diagnostic = emptyPackageDiagnostic(pkg);
 							if (diagnostic !== undefined) diagnose(reference, ...diagnostic);
 						}
@@ -332,9 +362,26 @@ function emptyPackageDiagnostic(pkg: DiscoveredPackage): [code: string, cause: s
 			`package "${pkg.name}" declares extension entries, but every one is filtered out by this package's settings entry (or by its own manifest patterns); check that entry's filters — a "./"-prefixed path never matches Pi's package-root-relative paths`,
 		];
 	}
+	// Configured but never installed: the resolver found no package content at
+	// all. Reporting this as an empty package would assert a fact about a
+	// package nobody located, and its remedy (install it) is not the remedy for
+	// a package that really ships nothing.
+	if (!pkg.installed) {
+		return [
+			"not-installed",
+			`package "${pkg.name}" is configured as "${pkg.source}" but is not installed on disk; the resolver never found it — install it or remove the reference`,
+		];
+	}
+	const root = pkg.root ?? "its install root";
+	if (pkg.declaredPatterns.length === 0) {
+		return [
+			"empty-package",
+			`package "${pkg.name}" is installed at ${root} and declares no "pi.extensions" entries; there is nothing to load — install a package that ships an extension or remove the reference`,
+		];
+	}
 	return [
 		"empty-package",
-		`package "${pkg.name}" declares no extension entries matching its manifest patterns; restore an entry or remove the reference`,
+		`package "${pkg.name}" is installed at ${root} but none of its declared extension entries exist (${pkg.declaredPatterns.join(", ")}); fix the manifest patterns or remove the reference`,
 	];
 }
 
@@ -348,16 +395,27 @@ function looseId(filePath: string, extensionsDir: string): string {
 	return base.replace(/\.(ts|js)$/, "");
 }
 
-/** Reads a package's display name from its manifest, falling back to the
- *  source string when the manifest is missing or has no name. */
-async function readPackageName(root: string, source: string): Promise<string> {
+/** Reads a package's manifest for the two facts discovery needs from it: its
+ *  display name (falling back to the source string when unreadable) and the
+ *  extension patterns it declares, so "declares nothing" and "declared
+ *  nothing that exists" can be reported as the different things they are. */
+async function readManifest(root: string | undefined, source: string): Promise<{ name: string; declaredPatterns: string[] }> {
+	if (root === undefined) return { name: packageNameFromSource(source), declaredPatterns: [] };
 	try {
 		const manifest: unknown = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
-		if (isRecord(manifest) && typeof manifest.name === "string" && manifest.name.length > 0) return manifest.name;
+		if (isRecord(manifest)) {
+			const name = typeof manifest.name === "string" && manifest.name.length > 0 ? manifest.name : packageNameFromSource(source);
+			const pi = isRecord(manifest.pi) ? manifest.pi : undefined;
+			const declared = pi?.extensions;
+			return {
+				name,
+				declaredPatterns: Array.isArray(declared) ? declared.filter((item): item is string => typeof item === "string") : [],
+			};
+		}
 	} catch {
 		// Not installed (a skipped source) or unreadable — derive from source.
 	}
-	return packageNameFromSource(source);
+	return { name: packageNameFromSource(source), declaredPatterns: [] };
 }
 
 export interface DiscoverExtensionsOptions {
@@ -496,17 +554,45 @@ async function resolveImplicit(packageManager: PackageManager, agentDir: string,
 
 	const packages: DiscoveredPackage[] = [];
 	for (const group of groups.values()) {
-		if (!group.known) continue;
+		const { name, declaredPatterns } = await readManifest(group.root, group.source);
 		packages.push({
-			name: await readPackageName(group.root, group.source),
+			name,
 			source: group.source,
 			root: group.root,
 			entries: group.entries,
+			installed: true,
+			declaredPatterns,
 			// `group.known` means some declared entry exists on disk, so an empty
 			// resolved list can only mean filtering removed every entry. A package
-			// that declares nothing never reaches here at all.
+			// with no resolved resource at all is empty instead, and says so.
 			filteredOut: group.known && group.entries.length === 0,
-			deliberatelyDisabled: group.known && group.entries.length === 0 && deliberatelyDisabled.has(group.source),
+			// A deliberate switch-off is a property of the settings entry, not of
+			// whether Pi produced a resource for it: a package with no extension at
+			// all is still deliberately switched off by an explicit `[]`.
+			deliberatelyDisabled: group.entries.length === 0 && deliberatelyDisabled.has(group.source),
+		});
+	}
+	// Pi's resolver only reports a package through a resource it produced, so a
+	// source that is installed but ships no extension — or is configured and not
+	// installed at all — disappears from discovery entirely. A profile that then
+	// names it is told "unknown extension: no installed package matches it",
+	// which asserts the reference is wrong when the truth is a fact about the
+	// package. Carry both onto the model, each with its own state, so the
+	// diagnosis can name the actual cause.
+	for (const configured of packageManager.listConfiguredPackages()) {
+		if (configured.scope !== "user") continue; // project scope is outside profile selection
+		if (groups.has(configured.source)) continue;
+		const installed = configured.installedPath !== undefined;
+		const { name, declaredPatterns } = await readManifest(configured.installedPath, configured.source);
+		packages.push({
+			name,
+			source: configured.source,
+			...(installed ? { root: configured.installedPath } : {}),
+			entries: [],
+			installed,
+			declaredPatterns,
+			filteredOut: false,
+			deliberatelyDisabled: deliberatelyDisabled.has(configured.source),
 		});
 	}
 

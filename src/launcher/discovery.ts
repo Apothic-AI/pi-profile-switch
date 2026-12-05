@@ -13,7 +13,9 @@ import {
 	discoverExtensions,
 } from "../extension-discovery.ts";
 import type { ConfiguredPackageRoot } from "../settings-generator.ts";
-import { discoverSkills, type SkillEntry } from "../skill-registry.ts";
+import type { SkillEntry } from "../skill-registry.ts";
+import { discoverSkills } from "../skill-registry.ts";
+import { findSpaceRoot, spaceSkillsDirForCwd } from "../space-skills.ts";
 import type { LauncherContext } from "./initial-profile.ts";
 
 export interface LauncherDiscovery {
@@ -21,6 +23,13 @@ export interface LauncherDiscovery {
 	packages: ConfiguredPackageRoot[];
 	/** Discovered selectable extensions: package entries + loose files. */
 	extensions: DiscoveredExtensions;
+	/** The lane's own space root (nearest `.pi/launch.env` ancestor), when it
+	 *  has one. Reported with the skill-selection accounting. */
+	spaceRoot?: string;
+	/** The space's `skills/` directory, present even when the directory is
+	 *  absent so the report can distinguish "no space skills" from "no space"
+	 *  (SWARM-5VSJ). */
+	spaceSkillsDir?: string;
 }
 
 /** Resolves a configured package's local root without network access:
@@ -62,5 +71,13 @@ export async function discoverLauncherResources(
 			projectTrusted: context.projectTrusted,
 		}),
 	]);
-	return { skills, packages: configured, extensions };
+	const spaceRoot = findSpaceRoot(context.cwd);
+	const spaceSkillsDir = spaceSkillsDirForCwd(context.cwd);
+	return {
+		skills,
+		packages: configured,
+		extensions,
+		...(spaceRoot !== undefined ? { spaceRoot } : {}),
+		...(spaceSkillsDir !== undefined ? { spaceSkillsDir } : {}),
+	};
 }

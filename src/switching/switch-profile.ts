@@ -38,6 +38,7 @@ import { resolveInitialProfile } from "../launcher/initial-profile.ts";
 import { RuntimeStateStore, type RuntimeOverlay } from "../runtime-state-store.ts";
 import { getGlobalStateDir } from "../workspace.ts";
 import { writeRuntimeFiles } from "../settings-generator.ts";
+import { spaceSkillsDirForCwd } from "../space-skills.ts";
 import { readLaunchPlanFile } from "./apply-plan.ts";
 
 export class SwitchError extends Error {
@@ -270,6 +271,12 @@ export async function switchProfile(
 			agentDir: deps.realAgentDir,
 			projectDir: resolved.projectDir,
 			discovery: resolved.discovery,
+			// Default-profile only: a selection plan carries its space-local skills
+			// through the resolved plan. The in-session cwd is the lane's space.
+			spaceSkillDirs: (() => {
+				const dir = spaceSkillsDirForCwd(process.cwd());
+				return dir === undefined ? [] : [dir];
+			})(),
 			planExtras: {
 				...(isSwitch && current.profile !== undefined ? { switchedFrom: current.profile } : {}),
 				// `/profile use` persists; `/profile reload` keeps the current

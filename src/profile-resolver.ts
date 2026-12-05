@@ -470,6 +470,27 @@ export async function resolveProfile(input: ResolveInput): Promise<ActivationPla
 		for (const skill of selectedSkills) skillContributions.set(skill.name, "native");
 	}
 
+	// Space-local skills are NOT profile-governed: they belong to the space the
+	// lane runs in, not to the fleet. They join the selection after reference
+	// expansion so a declared allowlist cannot hide them, and before overlay
+	// narrowing so `/profile disable skill:<name>` can still remove one. A
+	// space-local entry that replaced a same-name fleet skill drops that fleet
+	// skill's provenance (the selected file is no longer the fleet copy).
+	const spaceSkills = skills.filter((skill) => skill.scope === "space");
+	if (spaceSkills.length > 0) {
+		const selectedNames = new Set(selectedSkills.map((skill) => skill.name));
+		for (const skill of spaceSkills) {
+			if (selectedNames.has(skill.name)) continue;
+			selectedSkills.push(skill);
+			selectedNames.add(skill.name);
+		}
+		if (trace) {
+			for (const skill of spaceSkills) {
+				if (selectedNames.has(skill.name)) skillContributions.delete(skill.name);
+			}
+		}
+	}
+
 	// Extension references resolve directly against discovered extensions.
 	let planExtensions: Array<{ id: string; entry: string; origin?: "package" | "local" | "path" }>;
 	if (extensionsDeclared) {

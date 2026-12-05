@@ -45,6 +45,7 @@ import { mergeResolutionDiagnostics, type ResolutionDiagnostic } from "../profil
 import { RuntimeStateStore } from "../runtime-state-store.ts";
 import { getGlobalStateDir } from "../workspace.ts";
 import type { ProfileSubagentSettings } from "../subagent-settings.ts";
+import type { SkillSelectionReport } from "../skill-selection-report.ts";
 import { expandToolReferences } from "./tool-references.ts";
 import { observeSubagentExtension, type SubagentExtensionObservation, type SubagentRegistrationSource } from "./subagent-observation.ts";
 
@@ -74,6 +75,9 @@ export interface LaunchPlanFile {
 	};
 	/** Glob references that matched nothing at resolution (ADR-0009). */
 	unmatched?: string[];
+	/** Skill-selection accounting written by the settings generator: scanned,
+	 *  surfaced, and the reason for every unsurfaced entry. */
+	skillSelection?: SkillSelectionReport;
 	diagnostics?: ResolutionDiagnostic[];
 	/** Composition metadata of the resolution that produced this plan. Absent
 	 *  for a definition that declares no `promptStrategy`. Presentation only. */

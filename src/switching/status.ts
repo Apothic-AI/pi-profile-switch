@@ -23,6 +23,7 @@ import type {
 	UnappliedReference,
 } from "../profile-composition.ts";
 import { mergeResolutionDiagnostics, type ResolutionDiagnostic } from "../profile-resolver.ts";
+import { SKILL_OMISSION_TEXT, type SkillSelectionReport } from "../skill-selection-report.ts";
 import type { RuntimeOverlay } from "../runtime-state-store.ts";
 import type { ProfileSubagentSettings } from "../subagent-settings.ts";
 import type { LaunchPlanFile } from "./apply-plan.ts";
@@ -60,6 +61,9 @@ export interface StatusReport {
 	composition?: ProfileComposition;
 	/** Per-kind declaration intent of the composed definition. */
 	intent?: { skills: boolean; extensions: boolean; mcps: boolean; tools: boolean };
+	/** Skill-selection accounting: scanned, surfaced, and the reason for every
+	 *  unsurfaced entry (written by the settings generator). */
+	skillSelection?: SkillSelectionReport;
 	/** Per-identity provenance carried by the active plan; `native` marks an
 	 *  identity selected because its kind is undeclared. */
 	origins?: Partial<Record<ReferenceListKind, Record<string, ProvenanceKind>>>;
@@ -245,6 +249,7 @@ export function buildStatusReport(input: {
 			: {}),
 		...(delta !== undefined ? { delta } : {}),
 		...(plan.unmatched !== undefined && plan.unmatched.length > 0 ? { unmatched: plan.unmatched } : {}),
+		...(plan.skillSelection !== undefined ? { skillSelection: plan.skillSelection } : {}),
 		...(diagnostics.length > 0 ? { diagnostics } : {}),
 		conflicts,
 		...(plan.subagents !== undefined
@@ -321,6 +326,43 @@ export function formatStatusMarkdown(report: StatusReport): string {
 			...(report.overlay.disabledTools ?? []).map((name) => `-tool:${name}`),
 		];
 		lines.push(`overlay: ${parts.length > 0 ? parts.join(" ") : "(empty)"}`);
+	}
+	if (report.skillSelection !== undefined) {
+		const selection = report.skillSelection;
+		const { scanned, surfaced, unsurfaced, superseded } = selection.counts;
+		lines.push(
+			`skill selection: ${surfaced} surfaced of ${scanned} scanned; ${unsurfaced} unsurfaced; ${superseded} superseded by a space-local copy`,
+		);
+		if (selection.spaceRoot !== undefined) {
+			lines.push(
+				`  space root: ${selection.spaceRoot}${selection.spaceSkillsDir !== undefined ? ` (skills: ${selection.spaceSkillsDir})` : " (no skills/ directory)"}`,
+			);
+		} else {
+			lines.push("  space root: none — no .pi/launch.env + AGENTS.md ancestor, so no space-local root was walked");
+		}
+		const byReason = new Map<string, number>();
+		for (const entry of selection.unsurfaced) byReason.set(entry.reason, (byReason.get(entry.reason) ?? 0) + 1);
+		for (const [reason, count] of [...byReason].sort()) {
+			lines.push(`  ${count} × ${reason}: ${SKILL_OMISSION_TEXT[reason as keyof typeof SKILL_OMISSION_TEXT] ?? reason}`);
+		}
+		for (const skill of selection.surfaced.filter((entry) => entry.via === "space-local")) {
+			lines.push(`  space-local: ${skill.name} → ${skill.filePath}`);
+		}
+		for (const entry of selection.superseded) {
+			lines.push(
+				entry.sameRealpath
+					? `  superseded: ${entry.name} → ${entry.spacePath} (fleet alias ${entry.fleetPath} is the same realpath; denial omitted)`
+					: `  superseded: ${entry.name} → ${entry.spacePath} (fleet copy ${entry.fleetPath} denied)`,
+			);
+		}
+		for (const collision of selection.collisions ?? []) {
+			lines.push(
+				collision.kind === "same-realpath-user-exclusion"
+					? `  collision (user exclusion): ${collision.name} — space allow ${collision.spacePath} and user exclusion ${collision.fleetPath} name the same file; the user's exclusion is left as written and reported`
+					: `  collision (generated denial omitted): ${collision.name} — space allow ${collision.spacePath} and fleet alias ${collision.fleetPath} name the same file; the allow is kept`,
+			);
+		}
+		lines.push(`  full accounting: skill-selection.json in the instance dir`);
 	}
 	if (report.skills.length > 0) {
 		lines.push("skills:");

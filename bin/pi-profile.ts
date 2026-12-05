@@ -28,6 +28,7 @@ import { ActivationError, mergeResolutionDiagnostics, type ResolutionDiagnostic 
 import { readLaunchPlanFile } from "../src/switching/apply-plan.ts";
 import { ensureStarterAssets } from "../src/starter-assets.ts";
 import { generateRuntimeDir } from "../src/settings-generator.ts";
+import { spaceSkillsDirForCwd } from "../src/space-skills.ts";
 
 const emittedWarnings = new Set<string>();
 let emittedDiagnostics: ResolutionDiagnostic[] = [];
@@ -108,7 +109,20 @@ try {
 	for (const warning of sweep.warnings) {
 		warn(warning);
 	}
-	const generated = await generateRuntimeDir(plan, { agentDir, discovery, projectDir });
+	const generated = await generateRuntimeDir(plan, {
+		agentDir,
+		discovery,
+		projectDir,
+		// Only the default profile needs this list: a named profile carries its
+		// space root through discovery. Derived here, once, from the cwd the lane
+		// is launched in. The DIRECTORY is emitted even when it is absent/empty so
+		// a skill installed after this launch is still found by a fresh Pi
+		// (SWARM-5VSJ); existence is not a claim about the future.
+		spaceSkillDirs: (() => {
+			const dir = spaceSkillsDirForCwd(process.cwd());
+			return dir === undefined ? [] : [dir];
+		})(),
+	});
 	const materialized = await readLaunchPlanFile(generated.runtimeDir);
 	for (const warning of generated.warnings) {
 		warn(warning, materialized?.diagnostics?.find((issue) => issue.message === warning));

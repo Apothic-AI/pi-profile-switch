@@ -47,6 +47,7 @@ import path from "node:path";
 
 import { ActivationError, buildInstanceMcpConfig, mcpReferenceDiagnostics, mcpSourceDiagnostics, mergeResolutionDiagnostics, resolutionDiagnostics, type ActivationPlan } from "./profile-resolver.ts";
 import { applySubagentSettings, SubagentSettingsError } from "./subagent-settings.ts";
+import { buildSkillSelectionReport, type SkillSelectionCollision, type SkillSelectionReport } from "./skill-selection-report.ts";
 import { getInstancesRootDir } from "./workspace.ts";
 import { isRecord } from "./json-file.ts";
 import { loadMergedMcpServers, type MergedMcpResult } from "./mcp-config.ts";
@@ -66,6 +67,13 @@ export interface ConfiguredPackageRoot {
 export interface DiscoveryContext {
 	skills: SkillEntry[];
 	packages: ConfiguredPackageRoot[];
+	/** The lane's own space root, when it has one; reported alongside the
+	 *  skill-selection accounting. */
+	spaceRoot?: string;
+	/** The space's `skills/` directory (absent only when there is no space;
+	 *  the directory itself may be empty or not exist yet). Reported so a
+	 *  reader can tell "no space skills" from "no space". */
+	spaceSkillsDir?: string;
 }
 
 export interface GenerateOptions {
@@ -77,6 +85,10 @@ export interface GenerateOptions {
 	projectDir?: string;
 	/** Required for selection plans; unused for the default profile. */
 	discovery?: DiscoveryContext;
+	/** Space-local skill roots for this launch. Selection plans already carry
+	 *  them through `plan.skills`; the default profile has no plan selection, so
+	 *  its roots are added verbatim to the generated settings. */
+	spaceSkillDirs?: string[];
 }
 
 export interface GeneratedRuntime {
@@ -95,6 +107,11 @@ export const MANAGED_INSTANCE_FILES = new Set([
 	"mcp.json",
 	"APPEND_SYSTEM.md",
 	"pi-profile.json",
+	// Generated per launch by writeRuntimeFiles. It must never be mirrored from
+	// the real agent dir: an adopted copy would turn every later instance's
+	// report path into a link to one shared file and silently overwrite this
+	// launch's accounting with another lane's.
+	"skill-selection.json",
 	"trust.json",
 	"pid",
 	"extensions",
@@ -384,13 +401,92 @@ function hasEnabledMcpServer(
 	return false;
 }
 
+/** Whether two paths name the same file once symlinks are resolved. */
+function sameRealpath(a: string, b: string): boolean {
+	return tryRealpath(a) === tryRealpath(b);
+}
+
+/** Canonical order for generated skill entries: allows first, then denials,
+ *  each sorted and deduplicated. Discovery order is filesystem order, which is
+ *  not a stable input; sorting here makes two generations from the same disk
+ *  state produce the same array, so "every exclusion has a reason" describes
+ *  one population instead of readdir's (SWARM-5VSJ). */
+function canonicalSkillEntries(entries: readonly string[]): string[] {
+	const allows = [...new Set(entries.filter((entry) => !entry.startsWith("-")))].sort();
+	const denials = [...new Set(entries.filter((entry) => entry.startsWith("-")))].sort();
+	return [...allows, ...denials];
+}
+
+interface SpaceSkillEntries {
+	entries: string[];
+	collisions: SkillSelectionCollision[];
+}
+
+/** How space-local skills are represented in generated settings (SWARM-5VSJ).
+ *
+ *  The space's `skills/` DIRECTORY is allowed, not each discovered SKILL.md.
+ *  A per-file allow is a snapshot: a skill installed into the space after the
+ *  lane was generated stays invisible even in a freshly started Pi, because
+ *  `<space>/skills` is not one of Pi's native discovery roots. Allowing the
+ *  directory lets Pi re-scan it at every start, which is what "the space owns
+ *  its skills" has to mean. Space skills the plan did not select (for example
+ *  an overlay-disabled one) are denied so the directory allow cannot re-expose
+ *  them.
+ *
+ *  A same-name fleet entry at a DIFFERENT path is denied so Pi loads the space
+ *  copy. A fleet entry that is a symlink ALIAS of the space copy (same
+ *  realpath) gets NO denial: denying it would negate the allow for the very
+ *  same file, and the collision is reported instead of silently losing the
+ *  allow. */
+function spaceSkillEntries(
+	selectedSpaceSkills: readonly SkillEntry[],
+	discoveredSpaceSkills: readonly SkillEntry[],
+	resolvedSpaceSkillsDir?: string,
+): SpaceSkillEntries {
+	const entries: string[] = [];
+	const collisions: SkillSelectionCollision[] = [];
+	const spaceDirs = new Set<string>();
+	// The resolved directory is emitted whenever the lane HAS a space, even
+	// when zero space skills were scanned and even when the directory does not
+	// exist yet: it is the space's stable discovery root, so the first skill
+	// installed after this generation is still found by a fresh Pi. Emitting it
+	// only when a skill happened to exist re-creates the snapshot defect one
+	// level up.
+	if (resolvedSpaceSkillsDir !== undefined) spaceDirs.add(resolvedSpaceSkillsDir);
+	for (const skill of selectedSpaceSkills) {
+		spaceDirs.add(skill.spaceSkillsDir ?? path.dirname(path.dirname(skill.filePath)));
+	}
+	for (const dir of [...spaceDirs].sort()) entries.push(dir);
+
+	const selectedPaths = new Set(selectedSpaceSkills.map((skill) => skill.filePath));
+	for (const skill of selectedSpaceSkills) {
+		if (skill.shadowedFilePath === undefined) continue;
+		if (sameRealpath(skill.shadowedFilePath, skill.filePath)) {
+			collisions.push({
+				name: skill.name,
+				spacePath: skill.filePath,
+				fleetPath: skill.shadowedFilePath,
+				kind: "same-realpath-shadow",
+			});
+			continue;
+		}
+		entries.push(`-${skill.shadowedFilePath}`);
+	}
+	for (const skill of discoveredSpaceSkills) {
+		if (selectedPaths.has(skill.filePath)) continue;
+		entries.push(`-${skill.filePath}`);
+	}
+	return { entries, collisions };
+}
+
 function buildSelectionSettings(
 	plan: ActivationPlan,
 	userSettings: Record<string, unknown>,
 	agentDir: string,
 	discovery: DiscoveryContext,
 	runtimeDir: string,
-	projectDir?: string,
+	projectDir: string | undefined,
+	collisions: SkillSelectionCollision[],
 ): Record<string, unknown> {
 	const settings = { ...userSettings };
 	const skillsDeclared = plan.resourceSelection.skills;
@@ -409,13 +505,22 @@ function buildSelectionSettings(
 	// re-include, which would defeat the user's own `!`/`-` exclusions).
 	if (skillsDeclared) {
 		const selectedPaths = new Set(plan.skills.map((skill) => skill.filePath));
-		const skillEntries: string[] = [];
+		const selectedSpace = plan.skills.filter((skill) => skill.scope === "space");
+		// Space-local skills are auto-included and represented by their DIRECTORY
+		// root: Pi does not scan <space>/skills natively, and a per-file snapshot
+		// cannot surface a skill installed after generation (SWARM-5VSJ).
+		const space = spaceSkillEntries(
+			selectedSpace,
+			discovery.skills.filter((skill) => skill.scope === "space"),
+			discovery.spaceSkillsDir,
+		);
+		const skillEntries: string[] = [...space.entries];
 		for (const skill of plan.skills) {
 			if (skill.origin === "package") continue; // encoded in the packages allowlist
 			// Project scope belongs to Pi: a trusted project's skills are discovered
 			// natively, so selecting one here would duplicate it and excluding one
 			// would contradict the profile's boundary.
-			if (skill.scope === "project") continue;
+			if (skill.scope === "project" || skill.scope === "space") continue;
 			if (isUnderPath(skill.filePath, homeAgentsSkillsDir())) continue; // auto-discovered anyway
 			skillEntries.push(skill.filePath);
 		}
@@ -423,6 +528,19 @@ function buildSelectionSettings(
 			if (skill.origin === "package") continue;
 			if (skill.scope === "project") continue;
 			if (selectedPaths.has(skill.filePath)) continue;
+			// An exclusion whose realpath is an allowed file would negate that
+			// allow (symlink alias). Report the collision; never silently lose the
+			// space allow.
+			const allowed = selectedSpace.find((selected) => sameRealpath(selected.filePath, skill.filePath));
+			if (allowed !== undefined) {
+				space.collisions.push({
+					name: allowed.name,
+					spacePath: allowed.filePath,
+					fleetPath: skill.filePath,
+					kind: "same-realpath-shadow",
+				});
+				continue;
+			}
 			// Lexical paths only: Pi matches `-` exclusions against the raw
 			// discovered path without resolving symlinks. Resolving realpaths here
 			// escapes runtimeDir whenever an agentDir skill is a symlink to outside
@@ -435,8 +553,24 @@ function buildSelectionSettings(
 		// exclusions and let the instance's skills symlink and ~/.agents/skills
 		// reveal them; dropping a `+` force-inclusion would hide a selected skill
 		// the user explicitly kept.
-		skillEntries.push(...userSkillExclusions(userSettings.skills, agentDir, runtimeDir));
-		settings.skills = skillEntries;
+		const userEntries = userSkillExclusions(userSettings.skills, agentDir, runtimeDir);
+		for (const entry of userEntries) {
+			if (!entry.startsWith("-")) continue;
+			const target = entry.slice(1);
+			for (const selected of selectedSpace) {
+				if (sameRealpath(target, selected.filePath)) {
+					space.collisions.push({
+						name: selected.name,
+						spacePath: selected.filePath,
+						fleetPath: target,
+						kind: "same-realpath-user-exclusion",
+					});
+				}
+			}
+		}
+		skillEntries.push(...userEntries);
+		collisions.push(...space.collisions);
+		settings.skills = canonicalSkillEntries(skillEntries);
 	} else {
 		const native = Array.isArray(settings.skills) ? settings.skills : [];
 		// A native absolute/`~` override under the agent dir must be remapped to
@@ -444,11 +578,21 @@ function buildSelectionSettings(
 		const mappedNative = native.map((entry) =>
 			typeof entry === "string" ? mapNativeSkillEntryNative(entry, agentDir, runtimeDir) : entry,
 		);
+		// An undeclared kind keeps native discovery, but <space>/skills is not a
+		// native Pi root: its DIRECTORY root still needs an additive path so a
+		// freshly started Pi re-scans it (SWARM-5VSJ).
+		const space = spaceSkillEntries(
+			plan.skills.filter((skill) => skill.scope === "space"),
+			discovery.skills.filter((skill) => skill.scope === "space"),
+			discovery.spaceSkillsDir,
+		);
 		const exclusions = (plan.disabledSkills ?? [])
-			.filter((skill) => skill.origin !== "package")
+			.filter((skill) => skill.origin !== "package" && skill.scope !== "space")
 			.flatMap((skill) => skillExclusionEntries(skill, agentDir, runtimeDir));
-		if (mappedNative.length > 0 || exclusions.length > 0) {
-			settings.skills = [...mappedNative, ...exclusions];
+		collisions.push(...space.collisions);
+		const generated = canonicalSkillEntries([...space.entries, ...exclusions]);
+		if (mappedNative.length > 0 || generated.length > 0) {
+			settings.skills = [...mappedNative, ...generated];
 		}
 	}
 
@@ -612,6 +756,9 @@ export interface RuntimeFileOptions {
 	projectDir?: string;
 	/** Required for selection plans; unused for the default profile. */
 	discovery?: DiscoveryContext;
+	/** Space-local skill roots for this launch (default profile only; a
+	 *  selection plan carries its space skills in `plan.skills`). */
+	spaceSkillDirs?: string[];
 	/** Extra launch-plan fields written by the in-session switch path:
 	 *  `switchedFrom` triggers the one-shot change summary; `persistSelection`
 	 *  tells the post-reload extension instance to save the selection;
@@ -646,8 +793,9 @@ async function computeSettings(
 	plan: ActivationPlan,
 	options: RuntimeFileOptions,
 	runtimeDir: string,
-): Promise<Record<string, unknown>> {
+): Promise<{ settings: Record<string, unknown>; collisions: SkillSelectionCollision[] }> {
 	const { agentDir } = options;
+	const collisions: SkillSelectionCollision[] = [];
 	const userSettingsPath = path.join(agentDir, "settings.json");
 	const userSettings: Record<string, unknown> = (await exists(userSettingsPath))
 		? JSON.parse(await readFile(userSettingsPath, "utf8"))
@@ -667,7 +815,14 @@ async function computeSettings(
 				settings[kind] = [...entries, resourceDir];
 			}
 		}
-		return applyDeclaredSubagents(settings, plan, userSettingsPath);
+		// The default profile filters nothing, so space-local roots are added
+		// verbatim: they are not a native Pi root and would otherwise be invisible
+		// in a lane that runs without a named profile.
+		for (const dir of options.spaceSkillDirs ?? []) {
+			const entries = Array.isArray(settings.skills) ? settings.skills : [];
+			if (!entries.includes(dir)) settings.skills = [...entries, dir];
+		}
+		return { settings: applyDeclaredSubagents(settings, plan, userSettingsPath), collisions };
 	}
 
 	// Selection plans: only user-scope encoding is layered onto the user's own
@@ -683,8 +838,9 @@ async function computeSettings(
 		options.discovery ?? { skills: [], packages: [] },
 		runtimeDir,
 		options.projectDir,
+		collisions,
 	);
-	return applyDeclaredSubagents(settings, plan, userSettingsPath);
+	return { settings: applyDeclaredSubagents(settings, plan, userSettingsPath), collisions };
 }
 
 /** Resolved name sets, carried in the launch plan for glob-delta reporting. */
@@ -797,7 +953,7 @@ export async function writeRuntimeFiles(
 	options: RuntimeFileOptions,
 ): Promise<{ warnings: string[] }> {
 	const warnings: string[] = [];
-	const settings = await computeSettings(plan, options, runtimeDir);
+	const { settings, collisions } = await computeSettings(plan, options, runtimeDir);
 
 	// A lane whose resolved model is absent from the compaction overrides it
 	// carries AND has no base reserveTokens falls back to pi's default reserve
@@ -858,6 +1014,21 @@ export async function writeRuntimeFiles(
 	// agentDir is the REAL agent dir — the extension needs it for trust
 	// checks, state files, and catalog reads (its own
 	// PI_CODING_AGENT_DIR points at this runtime dir).
+	// The skill-selection accounting: every scanned skill, what surfaced, and
+	// why each exclusion happened. Written for selection plans only — the
+	// default profile filters nothing, so it has no exclusion to explain.
+	const skillSelection: SkillSelectionReport | undefined =
+		plan.filter === "selection" && options.discovery !== undefined
+			? buildSkillSelectionReport({
+					plan,
+					skills: options.discovery.skills,
+				homeAgentsSkillsDir: homeAgentsSkillsDir(),
+					collisions,
+					...(options.discovery.spaceRoot !== undefined ? { spaceRoot: options.discovery.spaceRoot } : {}),
+					...(options.discovery.spaceSkillsDir !== undefined ? { spaceSkillsDir: options.discovery.spaceSkillsDir } : {}),
+				})
+			: undefined;
+
 	const launchPlan = {
 		profile: plan.profile,
 		source: plan.source,
@@ -880,6 +1051,7 @@ export async function writeRuntimeFiles(
 		...(plan.extensionOrigins !== undefined ? { extensionOrigins: plan.extensionOrigins } : {}),
 		...(plan.toolOrigins !== undefined ? { toolOrigins: plan.toolOrigins } : {}),
 		...(plan.pendingToolReferences !== undefined ? { pendingToolReferences: plan.pendingToolReferences } : {}),
+		...(skillSelection !== undefined ? { skillSelection } : {}),
 		// The resolved sets feed /profile status (absolute paths) and the
 		// glob-delta diff against the previous activation.
 		resolved: {
@@ -896,6 +1068,13 @@ export async function writeRuntimeFiles(
 	// --- write stage: all content is ready; no reads re-run here. ---
 	await writeFile(path.join(runtimeDir, "settings.json"), `${JSON.stringify(settings, null, 2)}\n`);
 	await writeFile(path.join(runtimeDir, "pi-profile.json"), `${JSON.stringify(launchPlan, null, 2)}\n`);
+	// Remove first: a stale mirror symlink from an instance written before this
+	// file was managed must not redirect the write into the real agent dir.
+	const skillSelectionPath = path.join(runtimeDir, "skill-selection.json");
+	await rm(skillSelectionPath, { force: true });
+	if (skillSelection !== undefined) {
+		await writeFile(skillSelectionPath, `${JSON.stringify(skillSelection, null, 2)}\n`);
+	}
 
 	// Every profile gets the link, dangling allowed: Pi's stored trust decision
 	// is what makes a trusted project's resources visible, and a decision Pi
