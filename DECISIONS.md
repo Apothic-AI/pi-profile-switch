@@ -261,3 +261,48 @@ append an entry after landing a change. A few lines per entry, not an essay.
 - **Named defect in the previous lane's tests:** `test/space-skills.test.ts` › "positively enumerates the space path as an ALLOW and denies the shadowed fleet path" asserted a per-file allow. That property is satisfied by the generation-time snapshot and is blind to the actual failure (a skill installed later, or a fresh Pi); it passed while the feature did not work, so it is part of the defect, not evidence for the feature. The "same-name space copy wins …" test also never covered a symlink alias, so the collision was untested. Both were strengthened, not weakened: the allow must be the directory, a late skill must fall inside an allowed root, the alias must emit no denial plus a reported collision, discovery order is reversed and must not change the output, and a second generation into the same dir must be byte-identical.
 - **Tested against (instrument first):** old code extracted with `git archive HEAD` (0 occurrences of `spaceSkillsDir`), new code from the worktree; both launched from the space root with the probe absent, the instance copied out of the swept instances root before the probe was restored, then `PI_CODING_AGENT_DIR=<copy> pi -p --no-session -t read,ls,find,grep --mode json` with the probe name NEVER in the prompt. Worktree: old 20 names/probe absent, new 21/probe present. `~/.overlord`, private `PI_PROFILE_SWITCH_DIR` so no cross-lane instance race: old 170 entries with allow+deny sharing one realpath, no collisions; new 165 entries with the space dir as the only allow, no same-realpath denial, 3 reported collisions, and a Pi cell showing `llm-provider-benchmark`, `overlord-operations` and `subrouter-provider-pin` surfaced while the worktree probe stayed absent (isolation). Determinism: two separate processes into one runtime dir → 167/167 identical entries and identical `skill-selection.json`; report reconciles (scanned 146 = surfaced 8 + unsurfaced 138) and the probe is `via: "space-local"`. `npx vitest run` → 2 pre-existing failures only (`test/openspec-change-tasks.test.ts` unticked task, `test/resource-selection-docs.test.ts` missing ADR link); `npx tsc --noEmit` → only the pre-existing missing `@earendil-works/pi-ai/compat` fixture dependency (the previous lane's `DiscoveredExtensions` type import was also missing and is fixed).
 - **If reverted:** a space skill installed after a lane's launch is invisible in that space again (the sysops probe result), the generator again writes mutually negating allow/deny for a symlinked fleet skill while the report asserts a precedence it does not establish, and entry order goes back to readdir order, so "every exclusion has a reason" describes a different array each run.
+
+### 2026-12-08 — a negative glob subtracts; minimatch's `!` complement adds (swarm-t4c2)
+
+- **Date:** 2026-12-08
+- **Problem:** `select()` only ever called `byPath.set()`, so `"!pat"` reached `minimatch`,
+  which reads a leading `!` as *the complement*. `["**/*", "!**/*pi-core-tps-stats*"]`
+  therefore added every name that did not match the exclusion and re-added the one that
+  did; measured on origin/master, `grep -c byPath.delete` = 0. Negative-only declarations
+  (`["!**/*pi-core-tps-stats*"]`, which is what the live leader and worker profiles
+  declare) appeared to work only because the complement of an exclusion is "everything
+  else". The one-commit branch `ad7e7332a` (2026-11-23, merge-base `285153edb`) fixed the
+  mixed case and its tests were never landed; master had meanwhile added the
+  `filteredOut` diagnostic handling in `f0749ac2f` (swarm-iq2), so a plain cherry-pick
+  merged textually and turned that handling into dead code — an existing test caught it.
+- **Change:** references are partitioned into positive and negative at the top of
+  `select()`. One `excludedBy()` predicate (entry id or package name, matched against
+  every negative pattern) gates both `add()` and the exclusion-only base
+  (`this.list()`), so an excluded entry never enters `byPath` and never reaches
+  `onSelect`. The exclusion-only `filteredOut` report is emitted where the base is built,
+  skipping packages an exclusion names; the positive branches keep their own diagnostics
+  but stay silent for a package an exclusion names, because that exclusion is a decision,
+  not a fault.
+- **Why this approach:** subtracting inside `add()` keeps the provenance callback honest
+  — a trace must not name a reference as the producer of an entry the selection dropped.
+  Partitioning makes exclusion order-independent (a negative written before a positive
+  cannot lose to a later re-add) and stops a negative reference from being reported as
+  `unmatched`/`zero-match`, because it names no package. Rejected: the branch's
+  post-loop `byPath.delete()` (correct selection, but `onSelect` fires for dropped
+  entries, and it silently removed the filtered-out report that master's test pins);
+  dropping negatives from `references` without the exclusion-only base (turns
+  `["!pat"]` into an empty selection); leaning on minimatch's complement (the defect).
+- **Tested:** package `vitest run` → 1050 passed, 2 failed — both pre-existing
+  documentation tests (`resource-selection-docs`, `openspec-change-tasks`), red on
+  master's block too. `tsc --noEmit` → only the pre-existing missing
+  `@earendil-works/pi-ai/compat` fixture dependency. New tests: mixed positive+negative
+  subtracts the named entry; a mixed selection still reports a filtered-out package the
+  exclusion does not name and is silent when it does; an excluded entry never reaches
+  `onSelect`. The bead's own reproduction stands: master's source plus these tests fails
+  "negative extension globs exclude only matching ids after positive selection" with
+  `pi-core-tps-stats` present, and passes with the fix.
+- **If reverted:** an exclusion written beside any positive reference stops excluding, so
+  a profile that says "these, and everything except X" loads X — the narrow real-world
+  shape is adding one `npm:` entry to the leader/worker profiles that today declare the
+  exclusion alone, at which point `pi-core-tps-stats` loads again with no diagnostic
+  naming it.

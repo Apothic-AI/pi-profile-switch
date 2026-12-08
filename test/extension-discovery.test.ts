@@ -443,6 +443,37 @@ describe("DiscoveredExtensions (pure discovery & selection)", () => {
 		expect(selection.unmatched).toEqual(["nonexistent-*"]);
 	});
 
+	it("negative extension globs exclude only matching ids after positive selection", async () => {
+		await addPackage("@99percentpeople/pi-thinking-fold", { extensions: ["./index.ts"] });
+		await addPackage("pi-beads-extension", { extensions: ["./src/index.ts"] });
+		await addLoose(path.join(fixture.agentDir, "extensions"), "pi-core-tps-stats.ts");
+		await addLoose(path.join(fixture.agentDir, "extensions"), "ordinary-tool.ts");
+
+		const extensions = await discoverExtensions({ cwd: fixture.cwd, agentDir: fixture.agentDir });
+		const selected = await extensions.select(["**/*", "!**/*pi-core-tps-stats*"]);
+
+		expect(selected.entries.map((entry) => entry.id).sort()).toEqual([
+			"@99percentpeople/pi-thinking-fold",
+			"ordinary-tool",
+			"pi-beads-extension",
+		]);
+		expect(selected.unmatched).toEqual([]);
+		expect(selected.diagnostics).toBeUndefined();
+	});
+
+	it("negative-only extension declarations retain all nonmatching discoveries", async () => {
+		await addPackage("pi-beads-extension", { extensions: ["./src/index.ts"] });
+		await addLoose(path.join(fixture.agentDir, "extensions"), "pi-core-tps-stats.ts");
+		await addLoose(path.join(fixture.agentDir, "extensions"), "ordinary-tool.ts");
+		const extensions = await discoverExtensions({ cwd: fixture.cwd, agentDir: fixture.agentDir });
+
+		const selected = await extensions.select(["!**/*pi-core-tps-stats*"]);
+
+		expect(selected.entries.map((entry) => entry.id).sort()).toEqual(["ordinary-tool", "pi-beads-extension"]);
+		expect(selected.unmatched).toEqual([]);
+		expect(selected.diagnostics).toBeUndefined();
+	});
+
 	it("resolves absolute paths directly, diagnosing relative and missing ones", async () => {
 		const absFile = await addLoose(path.join(fixture.root, "external"), "custom.ts");
 		const extensions = await discoverExtensions({ cwd: fixture.cwd, agentDir: fixture.agentDir });
@@ -666,6 +697,29 @@ describe("package state diagnostics: one fact, one code (swarm-iq2)", () => {
 			expect.objectContaining({ code: "filtered-by-settings", reference: "pi-*", message: expect.stringContaining("pi-filtered") }),
 		);
 	});
+
+	it("a mixed positive selection reports a filtered-out package the exclusion does not name", async () => {
+		// The mixed case is the one that was broken: the exclusion subtracted nothing,
+		// so the selection carried the forbidden entry. Its diagnostics must still be
+		// the exclusion's, not a side effect of minimatch reading `!pat` as a
+		// complement that adds every other name.
+		await addPackage("pi-live", { extensions: ["./index.ts"] });
+		await addPackage("pi-filtered", { extensions: ["./index.ts"] });
+		await setConfiguredPackages(["npm:pi-live", { source: "npm:pi-filtered", extensions: ["missing.ts"] }]);
+		const extensions = await discoverExtensions({ cwd: fixture.cwd, agentDir: fixture.agentDir });
+
+		const mixed = await extensions.select(["pi-*", "!**/*pi-other*"]);
+		expect(mixed.entries.map((entry) => entry.id)).toEqual(["pi-live"]);
+		expect(mixed.diagnostics?.map((issue) => [issue.code, issue.message.includes("pi-filtered")])).toEqual([
+			["filtered-by-settings", true],
+		]);
+
+		// Naming the package's own family removes it from the base and from the
+		// report alike: an exclusion is a decision, not a fault to keep warning about.
+		const excluded = await extensions.select(["pi-*", "!**/*pi-filtered*"]);
+		expect(excluded.entries.map((entry) => entry.id)).toEqual(["pi-live"]);
+		expect(excluded.diagnostics ?? []).toEqual([]);
+	});
 });
 
 describe("selection provenance callback (FT54 S2 §3.2)", () => {
@@ -722,5 +776,23 @@ describe("selection provenance callback (FT54 S2 §3.2)", () => {
 		expect(paths.size).toBe(2);
 		expect(seen.some((entry) => entry.entryPath === localFile && entry.reference === "my-tool")).toBe(true);
 		expect(new Set(seen.map((entry) => entry.entryPath)).size).toBe(2);
+	});
+
+	it("never reports an excluded entry as a contributor", async () => {
+		// Provenance is a statement about the selection that shipped: if an entry is
+		// subtracted, the trace must not claim a reference produced it.
+		await addPackage("pi-web-access", { extensions: ["./index.ts"] });
+		const excludedFile = await addLoose(path.join(fixture.agentDir, "extensions"), "pi-core-tps-stats.ts");
+		const keptFile = await addLoose(path.join(fixture.agentDir, "extensions"), "ordinary-tool.ts");
+		const extensions = await discoverExtensions({ cwd: fixture.cwd, agentDir: fixture.agentDir });
+
+		const seen: string[] = [];
+		const selection = await extensions.select(["**/*", "!**/*pi-core-tps-stats*"], {
+			onSelect: (entryPath) => seen.push(entryPath),
+		});
+
+		expect(selection.entries.map((entry) => entry.id).sort()).toEqual(["ordinary-tool", "pi-web-access"]);
+		expect(seen).toContain(keptFile);
+		expect(seen).not.toContain(excludedFile);
 	});
 });

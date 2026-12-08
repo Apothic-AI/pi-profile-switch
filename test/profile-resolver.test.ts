@@ -118,6 +118,19 @@ describe("resolveProfile", () => {
 		expect(plan.extensions.map((entry) => entry.id).sort()).toEqual(["github-ci", "github-pr"]);
 	});
 
+	it("negative-only extension globs subtract from the discovered profile base", async () => {
+		const extensions = await extensionsWith(["pi-core-tps-stats", "ordinary-tool", "pi-beads-extension"]);
+		const plan = await resolveProfile({
+			profile: profile("leader", { extensions: ["!**/*pi-core-tps-stats*"] }),
+			skills: [],
+			extensions,
+		});
+
+		expect(plan.extensions.map((entry) => entry.id).sort()).toEqual(["ordinary-tool", "pi-beads-extension"]);
+		expect(plan.unmatched).toBeUndefined();
+		expect(plan.diagnostics).toBeUndefined();
+	});
+
 	it("skips a missing literal extension with diagnostics", async () => {
 		const plan = await resolveProfile({ profile: profile("review", { extensions: ["ghost"] }), skills: [], extensions: await extensionsWith() });
 		expect(plan.extensions).toEqual([]);

@@ -243,22 +243,53 @@ export class DiscoveredExtensions {
 		};
 		const names = this.selectableNames();
 
+		// Negative globs are exclusions, not minimatch's per-pattern negation
+		// syntax: `!pat` in a list means "subtract what `pat` names", and a lone
+		// negative declaration means "everything except these matches". Resolve the
+		// positive references first and subtract as entries are accepted, so the
+		// provenance callback never reports an entry the selection dropped.
+		const positiveReferences: string[] = [];
+		const negativeReferences: string[] = [];
+		for (const reference of references) {
+			if (reference.startsWith("!")) negativeReferences.push(reference.slice(1));
+			else positiveReferences.push(reference);
+		}
+		const matchesExclusion = (value: string): boolean => negativeReferences.some((pattern) => minimatch(value, pattern));
+		const excludedBy = (entry: SelectedExtension): boolean => {
+			if (negativeReferences.length === 0) return false;
+			if (matchesExclusion(entry.id)) return true;
+			const packageName = this.#entries.get(entry.id)?.packageName;
+			return packageName !== undefined && matchesExclusion(packageName);
+		};
+
 		const add = (entry: SelectedExtension, reference: string): void => {
+			if (excludedBy(entry)) return;
 			if (!byPath.has(entry.entry)) byPath.set(entry.entry, entry);
 			options?.onSelect?.(entry.entry, entry.id, reference);
 		};
 
-		for (const reference of references) {
+		if (positiveReferences.length === 0 && negativeReferences.length > 0) {
+			for (const entry of this.list()) if (!excludedBy(entry)) byPath.set(entry.entry, entry);
+			// An exclusion carries everything else, so a package whose shipped entry a
+			// filter removed would lose behaviour silently; report it unless an
+			// exclusion names it. A package with nothing to load loses nothing and
+			// stays quiet — that entryless noise is what this rule started from.
+			for (const name of names) {
+				if (matchesExclusion(name)) continue;
+				const pkg = this.#packageByNameOrAlias(name);
+				if (pkg === undefined || pkg.name !== name || !pkg.filteredOut) continue;
+				const diagnostic = emptyPackageDiagnostic(pkg);
+				if (diagnostic !== undefined) diagnose(`!${negativeReferences[0]}`, ...diagnostic);
+			}
+		}
+
+		for (const reference of positiveReferences) {
 			if (reference.includes("*") || reference.includes("?")) {
-				// A negated glob is an exclusion: it names no package, and the names it
-				// matches are only those it failed to exclude. Reporting a package that
-				// ships no extension under it would blame a package the profile never
-				// asked for *and* lose nothing — which is the noise that started this
-				// (every entryless package in the agent dir). A package whose shipped
-				// entry was filtered out is different: an exclusion-only selection
-				// carries everything else, so its absence silently removes behaviour
-				// the profile meant to keep, and that stays reported.
-				const negated = reference.startsWith("!");
+				// A positive glob that matches a package shipping no entry is
+				// diagnosed: the profile asked about that name. Exclusions are not
+				// matched here at all — a negative reference names no package, so it
+				// can neither ask for one nor be unmatched itself; the filtered-out
+				// case an exclusion could hide is reported after the loop.
 				let matched = 0;
 				for (const name of names) {
 					if (!minimatch(name, reference)) continue;
@@ -267,7 +298,9 @@ export class DiscoveredExtensions {
 					const entry = this.#entries.get(name);
 					if (pkg !== undefined && pkg.name === name) {
 						const pkgEntries = this.#packageEntries(pkg);
-						if (pkgEntries.length === 0 && (!negated || pkg.filteredOut)) {
+						// An excluded package is a decision, not a fault: its absence is the
+						// declaration, so it is not reported as a filtered-out loss.
+						if (pkgEntries.length === 0 && !matchesExclusion(pkg.name)) {
 							const diagnostic = emptyPackageDiagnostic(pkg);
 							if (diagnostic !== undefined) diagnose(reference, ...diagnostic);
 						}
@@ -291,8 +324,10 @@ export class DiscoveredExtensions {
 			if (pkg !== undefined) {
 				const pkgEntries = this.#packageEntries(pkg);
 				if (pkgEntries.length === 0) {
-					const diagnostic = emptyPackageDiagnostic(pkg);
-					if (diagnostic !== undefined) diagnose(reference, ...diagnostic);
+					if (!matchesExclusion(pkg.name)) {
+						const diagnostic = emptyPackageDiagnostic(pkg);
+						if (diagnostic !== undefined) diagnose(reference, ...diagnostic);
+					}
 					continue;
 				}
 				for (const pkgEntry of pkgEntries) add(pkgEntry, reference);
@@ -315,6 +350,9 @@ export class DiscoveredExtensions {
 			}
 			diagnose(reference, "unknown-reference", `${this.#unknownMessage(reference, names)} Install the extension or correct the reference`);
 		}
+
+		// The exclusion-only base is the only place an exclusion can silently drop
+		// behaviour, and that report is emitted where the base is built above.
 
 		return { entries: [...byPath.values()], unmatched, ...(diagnostics.length > 0 ? { diagnostics } : {}) };
 	}
