@@ -48,6 +48,8 @@ Use the authoritative [profile schema](../../schemas/profiles.schema.json) for s
 
 All fields are optional. Undeclared fields keep native Pi behavior or current state and produce no side effects.
 
+> `enabledModels` is **not** one of these fields. It is a Pi setting that a profile inherits verbatim; see §7 before adding it anywhere.
+
 ### Field semantics
 
 | Field | Type | Semantics and constraints |
@@ -197,5 +199,71 @@ When creating or generating a new profile that declares `skills` for the user, f
 2. **Untrusted projects**:
    - If a write to project scope (`<projectDir>/.pi/profiles/`) is needed while the current project is not yet trusted:
    - You must explain to the user that an untrusted project cannot take effect, and suggest running `/trust` and restarting Pi, or saving the profile to global scope instead.
+
+---
+
+## 7. `enabledModels` — a Pi setting a profile inherits
+
+`enabledModels` is **not a profile field**. The [profile schema](../../schemas/profiles.schema.json) sets `additionalProperties: false` and lists no such property, so declaring it in a profile file is an unsupported-key error. It is a Pi *setting*: a profile launch only carries it through, because the generated instance `settings.json` is a copy of the user's own settings with `defaultProvider`, `defaultModel` and `defaultThinkingLevel` replaced. Everything else — `enabledModels` included — is inherited verbatim.
+
+### 7.1 Where it is read from
+
+| Layer | Path | Role |
+| --- | --- | --- |
+| Agent dir | `$PI_CODING_AGENT_DIR/settings.json` (default `~/.pi/agent/settings.json`) | The value Pi reads. |
+| Profile-launched lane | `~/.pi-profile-switch/instances/<launch-id>/settings.json` | Generated per launch; carries the agent-dir value verbatim. Edit the agent-dir file, never the instance copy. |
+| Project | `<projectDir>/.pi/settings.json` | Pi merges project settings over agent-dir settings. |
+
+`/scoped-models` writes this key, and it saves to the **global** settings layer — it is not per-profile, and switching profiles does not change it.
+
+### 7.2 The exact shape
+
+```json
+"enabledModels": ["<provider>/<modelId>", "<provider>/<modelId>:<thinkingLevel>"]
+```
+
+- An entry is a **pair**: the provider that serves the model, then the model's id **verbatim**, joined by `/`. The pair is what says who serves the model.
+- A trailing `:<thinkingLevel>` pins that model's thinking level (e.g. `:high`).
+- Glob characters (`*`, `?`, `[`) switch the entry to glob matching over `provider/modelId` and over the bare `modelId`; glob matching is case-insensitive.
+
+Real entries on this machine, measured against Pi 1.8.0's own `resolveModelScopeFromModels`:
+
+| Family | Entry | Note |
+| --- | --- | --- |
+| qwen4 | `qwen4-quebec-3090//data/models/Qwen4-35B-A3B-IQ3_XXS.gguf` | The double slash is not a typo: this model's id begins with `/`, and the pair is the verbatim concatenation. Pi also resolves the single-slash spelling to the same model, so do not "repair" either form. |
+| deepseek | `subrouter-deepseek-flash/deepseek-v4.1-flash-1017` | Provider `subrouter-deepseek-flash`, id `deepseek-v4.1-flash-1017`. |
+
+Measured traps in that table:
+
+- **`qwen4-quebec-3090/*` matches nothing.** `*` does not cross `/`, and this id is full of them. Use `qwen4-quebec-3090/**` or the full pair.
+- **The provider alone matches nothing** (`no-match`); a provider is not an implicit wildcard.
+- **A bare id is legal but ambiguous.** `deepseek-v4.1-flash-1017` matches every provider offering that id — here `subrouter-deepseek-flash` and `subrouter-deepseek-flash-apicalypse` — and warns "matches several providers … Use provider/id to choose one". A single-provider id resolves, but only the pair states intent.
+
+### 7.3 Allow-list, not deny-list
+
+`enabledModels` is an **allow-list**: the models it matches *are* the model scope. Evidence, from Pi 1.8.0 rather than from prose:
+
+- `schemas/settings.schema.json` documents the default as "All available models" — unset admits everything, so setting it can only narrow.
+- `dist/core/model-resolver.js` `resolveModelScopeFromModels` starts from an empty list and only appends matches; nothing is removed.
+- `dist/core/model-resolver.js` `findInitialModel` consults the scope before the declared default, so a non-empty scope decides the startup model.
+- `dist/modes/interactive/components/model-selector.js` sets `scope = scopedModels.length > 0 ? "scoped" : "all"`, and `Ctrl+P` cycles the scoped set.
+
+It is a **scope**, not a credential gate: `/model` can still switch to a model outside it (`Tab` in the picker toggles the all/scoped view), `setModel` does not check the scope, and persisting a default that is outside the list *appends* that pair to the list instead of refusing it.
+
+### 7.4 What it does not mean
+
+- **Not a deny-list.** Listing a model cannot exclude it; leaving it out is what excludes it.
+- **Not a profile field.** Declaring it in a profile is an unsupported-key error (§2), and switching profiles does not change it.
+- **Not only about cycling.** It also decides the startup model, so a lane whose declared default is missing from the list starts on the list's first entry instead — silently.
+- **Not a capability or credential check.** Patterns resolve against *available* models, meaning those whose provider has configured credentials; a correct pair from a provider with no key resolves to nothing.
+
+### 7.5 When the pair does not match what is installed
+
+- **One pattern matches nothing** → warning `No models match pattern "<pattern>"`. That pattern contributes nothing; it is not fatal, and the rest of the list still applies.
+- **The whole list matches nothing** → the scope branch is skipped, Pi falls back to the saved default and then to the first available model, and a lane can end with no model.
+- **A stale pair** — provider renamed, model removed from `models.json` — behaves exactly like a no-match: absent from the scope, with the warning and the fallback above.
+- **A matching pair from an uncredentialed provider** never enters the scope, so it is indistinguishable from a no-match.
+
+Verify with `/scoped-models` (the resolved set) and `~/.pi/agent/models.json` (providers and their ids). Do not verify by reading the profile: the profile is not where this lives.
 
 A mode edit must not weaken the delegation rule: a leader mode that lets the leader implement is a broken mode, so when you change one, keep "you do not implement" intact and say in the report that you checked it.
