@@ -173,7 +173,8 @@ Fallback is permissive. It is not a safety or spending control, and it should no
 | New session, no `--model`, resolved scope non-empty, declared default **outside** it | The first scoped model starts. No error; the profile's declared model is not used and is not reported. |
 | New session, no `--model`, patterns configured but the **resolved scope is empty** (for example no match has configured credentials) | The substitution branch is not taken at all. Pi reports the no-match warnings and falls through to the SDK path below, which may end with **no model**. |
 | New session, no `--model`, no scope configured | Pi's SDK path: the settings default **only if** its provider has configured credentials; else the first available model with an API key; else no model. In non-interactive mode, no model exits with `no models available`. |
-| Continued / resumed / forked session, no `--model` | The recorded session model if it still resolves **and** has configured credentials; else the same fallback chain, with the scope step skipped while continuing. |
+| Continued / resumed / forked session, no `--model` (native Pi, no launcher injection) | The recorded session model if it still resolves **and** has configured credentials; else the same fallback chain, with the scope step skipped while continuing. |
+| Continued / resumed / forked session through `pi-profile`, profile declares a model, no explicit `--model`/`--provider` | swarm-prmho: the launcher injects the declared model (and declared thinking level) as `--model`/`--thinking` ahead of the resume flags, so Pi resolves it before restoring the recorded model. With `preserveRecordedModel: true` nothing is injected and the recorded model wins as in the row above. |
 | Any of the above | Price is not inspected anywhere in this path. Selection never depends on cost metadata, and absence of price data does not block or allow a model. |
 
 The offline fixture records the relevant parts directly:
@@ -234,17 +235,25 @@ a profile file or launch line substitutes for them.
 The accepted FT-32 behaviour is part of this surface, and nothing in a documentation-level
 description should suggest otherwise:
 
-* A **recorded** session model and thinking level are not reset. Resuming restores them, including
-  a choice that differs from the profile — subject to Pi's own prerequisites: the recorded model
+* A **recorded** session model and thinking level are not reset by pi-profile itself. Under
+  native Pi precedence, resuming restores them, including a choice that differs from the profile — subject to Pi's own prerequisites: the recorded model
   must still resolve and its provider must have configured credentials, otherwise Pi falls through
   to the startup rules above. An explicit launch `--model`/`--thinking` (or an explicit in-session
   change) wins over the recorded choice; that is native Pi precedence, not a regression of the
-  property below.
+  property below. swarm-prmho (2026-12-12) narrowed this at launch only: unless the profile
+  declares `preserveRecordedModel: true`, the launcher re-asserts its declared model ahead of
+  the resume flags, so a recorded choice that differs from the profile no longer wins when a
+  process resumes or relaunches a session. The audit behind it (live fleet, 2026-12-12) found
+  persisted session models silently overriding the profile that launched the process, which
+  made a profile edit unable to move a resumed lane.
 * An **in-session** model or thinking-level change survives `/reload` and `/resume`.
-* The property that matters here is narrower and is fully retained: **pi-profile never resets a
-  session's model or thinking level**. Nothing in the package calls `pi.setModel` or
-  `pi.setThinkingLevel` at activation, on profile switch, or on session start, so a profile cannot
-  overwrite a recorded or in-session choice.
+* The property that matters here is narrower and is fully retained within a running session:
+  **pi-profile never calls `pi.setModel` or `pi.setThinkingLevel`** at activation, on profile
+  switch, or on session start, so it cannot overwrite a recorded or in-session choice in a live
+  process. The swarm-prmho launch injection is not an in-session reset: it is an explicit launch
+  input, resolved by Pi before recorded-model restoration, on processes that open an existing
+  session. A `/profile use` switch or a native `/reload` inside a running session still leaves
+  that session's current model untouched.
 * When a profile declares **both** a model and a level, exactly one inherited key is dropped from
   that instance's generated settings: `modelThinkingLevels["<declared provider>/<declared model>"]`,
   and only when it disagrees with the declared level. Every other pin is preserved, the user's own
@@ -289,9 +298,11 @@ consequences follow, and both are deliberate:
 
 * A space cannot pin a model by editing its `.pi/modes/*.json`. A space that wants a different model
   for its lanes gets a profile, or its lanes make a recorded runtime choice.
-* A model change is a one- or two-line edit to `profiles/<role>.json`, and it lands on the **next
-  session in that instance**, not in the running one, because a running session keeps the model it
-  recorded. That is the FT-32 property this page documents, and it is what makes a profile edit safe
+* A model change is a one- or two-line edit to `profiles/<role>.json`, It does not disturb a
+  running session, because a running session keeps the model it recorded; it lands on the next
+  process launch that resumes or continues a session (the launcher re-asserts the declared model
+  ahead of the resume flags, swarm-prmho) and on the next new session in that instance. That is
+  what makes a profile edit safe
   to perform while lanes are live.
 
 The expensive model is not a default. The 7-8x cost tier stays available but is assigned to neither

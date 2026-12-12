@@ -195,6 +195,14 @@ describe("resolveProfile", () => {
 		expect(plan.diagnostics).toBeUndefined();
 	});
 
+	it("carries preserveRecordedModel into the plan only when declared (swarm-prmho)", async () => {
+		const preserved = await resolveModelProfileInNode({ defaultProvider: "extension-provider", defaultModel: "local-model", preserveRecordedModel: true });
+		expect(preserved.preserveRecordedModel).toBe(true);
+		expect(preserved.model).toEqual({ provider: "extension-provider", id: "local-model" });
+		const undeclared = await resolveModelProfileInNode({ defaultProvider: "extension-provider", defaultModel: "local-model" });
+		expect(undeclared.preserveRecordedModel).toBeUndefined();
+	});
+
 	it("preserves a complete declaration even without a static registry or credentials", async () => {
 		const plan = await resolveProfile({ profile: profile("review", { defaultProvider: "unknown-provider", defaultModel: "unknown-model" }), skills: [], extensions: await extensionsWith() });
 		expect(plan.model).toEqual({ provider: "unknown-provider", id: "unknown-model" });

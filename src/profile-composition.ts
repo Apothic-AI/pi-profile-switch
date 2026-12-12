@@ -357,6 +357,7 @@ export function composeProfileDefinitions(
 	// per-harness form exists to make impossible to guess.
 	assign("defaultModel", project.defaultModel ?? global.defaultModel);
 	assign("defaultThinkingLevel", project.defaultThinkingLevel ?? global.defaultThinkingLevel);
+	assign("preserveRecordedModel", project.preserveRecordedModel ?? global.preserveRecordedModel);
 	assign("instructions", instructions);
 	// Whole-field override, never a per-key merge: an undeclared project value
 	// leaves the composite undeclared rather than inheriting the base's map.

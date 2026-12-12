@@ -336,9 +336,9 @@ describe("a declared profile spec governs startup for its own model", () => {
 });
 
 describe("recorded session state across /resume and process relaunch", () => {
-	it("restores the exact session and its recorded model/thinking, including a choice that differs from the profile", { timeout: 120_000 }, async () => {
+	it("restores the exact session and its recorded model/thinking under preserveRecordedModel, including a choice that differs from the profile (swarm-prmho)", { timeout: 120_000 }, async () => {
 		const value = await fixture();
-		await profile(value, "worker-like", { defaultModel: SHARED, defaultThinkingLevel: "high" });
+		await profile(value, "worker-like", { defaultModel: SHARED, defaultThinkingLevel: "high", preserveRecordedModel: true });
 
 		// A session recorded at the profile's own spec.
 		const highSession = await seedSession(value, { model: SHARED, thinkingLevel: "high" }, "2026-02-01T00:00:00.000Z", "11111111-2222-3333-4444-555555555555");
@@ -361,9 +361,9 @@ describe("recorded session state across /resume and process relaunch", () => {
 		await expectNoRequests(value);
 	});
 
-	it("keeps the recorded session and spec across a process relaunch that continues it", { timeout: 120_000 }, async () => {
+	it("keeps the recorded session and spec across a process relaunch that continues it, under preserveRecordedModel (swarm-prmho)", { timeout: 120_000 }, async () => {
 		const value = await fixture();
-		await profile(value, "worker-like", { defaultModel: SHARED, defaultThinkingLevel: "high" });
+		await profile(value, "worker-like", { defaultModel: SHARED, defaultThinkingLevel: "high", preserveRecordedModel: true });
 		const seeded = await seedSession(value, { model: OTHER, thinkingLevel: "medium" }, "2026-04-01T00:00:00.000Z", "12121212-3434-5656-7878-909090909090");
 
 		const driver = runLauncherRpc(value, ["worker-like", "--", ...RPC_ARGS, "--continue"]);
@@ -373,6 +373,50 @@ describe("recorded session state across /resume and process relaunch", () => {
 		expect(identity(relaunched)).toBe(`${PROVIDER}/${OTHER}`);
 		expect(relaunched.thinkingLevel).toBe("medium");
 		expect(path.basename(seeded)).toContain("12121212");
+		await expectNoRequests(value);
+	});
+
+	it("profile model wins over the recorded session model on --session resume by default (swarm-prmho)", { timeout: 120_000 }, async () => {
+		const value = await fixture();
+		await profile(value, "worker-like", { defaultModel: SHARED, defaultThinkingLevel: "high" });
+		const seeded = await seedSession(value, { model: OTHER, thinkingLevel: "low" }, "2026-05-01T00:00:00.000Z", "20202020-3030-4040-5050-606060606060");
+
+		const driver = runLauncherRpc(value, ["worker-like", "--", ...RPC_ARGS, "--session", seeded]);
+		drivers.push(driver);
+		const resumed = await state(driver);
+		// Same conversation, profile's model: the recorded choice no longer
+		// silently overrides the profile that launched this process.
+		expect(resumed.sessionId).toBe("20202020-3030-4040-5050-606060606060");
+		expect(identity(resumed)).toBe(`${PROVIDER}/${SHARED}`);
+		expect(resumed.thinkingLevel).toBe("high");
+		await expectNoRequests(value);
+	});
+
+	it("profile model wins over the recorded session model on --continue relaunch by default (swarm-prmho)", { timeout: 120_000 }, async () => {
+		const value = await fixture();
+		await profile(value, "worker-like", { defaultModel: SHARED, defaultThinkingLevel: "high" });
+		const seeded = await seedSession(value, { model: OTHER, thinkingLevel: "medium" }, "2026-06-01T00:00:00.000Z", "30303030-4040-5050-6060-707070707070");
+
+		const driver = runLauncherRpc(value, ["worker-like", "--", ...RPC_ARGS, "--continue"]);
+		drivers.push(driver);
+		const relaunched = await state(driver);
+		expect(relaunched.sessionId).toBe("30303030-4040-5050-6060-707070707070");
+		expect(identity(relaunched)).toBe(`${PROVIDER}/${SHARED}`);
+		expect(relaunched.thinkingLevel).toBe("high");
+		expect(path.basename(seeded)).toContain("30303030");
+		await expectNoRequests(value);
+	});
+
+	it("an explicit --model still beats the profile model on resume (swarm-prmho)", { timeout: 120_000 }, async () => {
+		const value = await fixture();
+		await profile(value, "worker-like", { defaultModel: SHARED, defaultThinkingLevel: "high" });
+		const seeded = await seedSession(value, { model: SHARED, thinkingLevel: "high" }, "2026-07-01T00:00:00.000Z", "40404040-5050-6060-7070-808080808080");
+
+		const driver = runLauncherRpc(value, ["worker-like", "--", ...RPC_ARGS, "--session", seeded, "--model", `${PROVIDER}/${OTHER}`]);
+		drivers.push(driver);
+		const resumed = await state(driver);
+		expect(resumed.sessionId).toBe("40404040-5050-6060-7070-808080808080");
+		expect(identity(resumed)).toBe(`${PROVIDER}/${OTHER}`);
 		await expectNoRequests(value);
 	});
 });

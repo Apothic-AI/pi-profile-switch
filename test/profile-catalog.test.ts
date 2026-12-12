@@ -154,6 +154,16 @@ describe("ProfileCatalog (global catalog)", () => {
 		expect(parseProfileDefinition("review", { subagents: {} }).subagents).toBeUndefined();
 	});
 
+	it("carries preserveRecordedModel only as a boolean (swarm-prmho)", () => {
+		expect(parseProfileDefinition("review", { preserveRecordedModel: true }).preserveRecordedModel).toBe(true);
+		expect(parseProfileDefinition("review", { preserveRecordedModel: false }).preserveRecordedModel).toBe(false);
+		expect(parseProfileDefinition("review", {}).preserveRecordedModel).toBeUndefined();
+		expect(() => parseProfileDefinition("review", { preserveRecordedModel: "yes" }, "/profiles/review.json"))
+			.toThrow(CatalogError);
+		expect(() => parseProfileDefinition("review", { preserveRecordedModel: "yes" }, "/profiles/review.json"))
+			.toThrow(/"preserveRecordedModel" must be a boolean/);
+	});
+
 	it("project profile replacement does not inherit global subagent declarations", async () => {
 		await writeGlobalProfile("review", { subagents: { defaultModel: "model" } });
 		await writeProjectProfile("review", { label: "Project" });

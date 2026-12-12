@@ -238,6 +238,14 @@ describe("matrix §3: scalar and non-list fields", () => {
 		expect(thinking.definition.defaultThinkingLevel).toBe("medium");
 	});
 
+	it("inherits and overrides preserveRecordedModel per field (swarm-prmho)", () => {
+		// preserveRecordedModel is a per-field scalar like the thinking level:
+		// inherited when undeclared, overridden when declared (false included).
+		expect(compose({ preserveRecordedModel: true }, appendDefinition({})).definition.preserveRecordedModel).toBe(true);
+		expect(compose({ preserveRecordedModel: true }, appendDefinition({ preserveRecordedModel: false })).definition.preserveRecordedModel).toBe(false);
+		expect(compose({}, appendDefinition({ preserveRecordedModel: true })).definition.preserveRecordedModel).toBe(true);
+	});
+
 	it("concatenates instructions global-first and drops a byte-identical duplicate", () => {
 		expect(compose({ instructions: "A" }, appendDefinition({ instructions: "B" })).definition.instructions).toBe("A\n\nB");
 		expect(compose({ instructions: "A" }, appendDefinition({ instructions: "A" })).definition.instructions).toBe("A");

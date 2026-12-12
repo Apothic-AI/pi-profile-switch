@@ -121,6 +121,10 @@ export interface ProfileDefinition {
 	 *  {@link ProfileModelDeclaration}). Pi always reads the resolved string. */
 	defaultModel?: ProfileModelDeclaration;
 	defaultThinkingLevel?: string;
+	/** Opt-in only (swarm-prmho): true keeps a resumed/continued session's
+	 *  recorded model and thinking level; omitted/false re-asserts the
+	 *  declared model ahead of resume flags at launch. */
+	preserveRecordedModel?: boolean;
 	instructions?: string;
 	subagents?: ProfileSubagentSettings;
 }
@@ -190,6 +194,15 @@ function readOptionalString(value: unknown, field: string, profileName: string, 
 	if (typeof value !== "string") {
 		const prefix = filePath ? `${filePath}: ` : "";
 		throw new CatalogError(`${prefix}profile "${profileName}": "${field}" must be a string`);
+	}
+	return value;
+}
+
+function readOptionalBoolean(value: unknown, field: string, profileName: string, filePath?: string): boolean | undefined {
+	if (value === undefined) return undefined;
+	if (typeof value !== "boolean") {
+		const prefix = filePath ? `${filePath}: ` : "";
+		throw new CatalogError(`${prefix}profile "${profileName}": "${field}" must be a boolean`);
 	}
 	return value;
 }
@@ -315,6 +328,8 @@ export function parseProfileDefinition(
 	if (defaultModel !== undefined) definition.defaultModel = defaultModel;
 	const defaultThinkingLevel = readOptionalString(raw.defaultThinkingLevel, "defaultThinkingLevel", name, filePath);
 	if (defaultThinkingLevel !== undefined) definition.defaultThinkingLevel = defaultThinkingLevel;
+	const preserveRecordedModel = readOptionalBoolean(raw.preserveRecordedModel, "preserveRecordedModel", name, filePath);
+	if (preserveRecordedModel !== undefined) definition.preserveRecordedModel = preserveRecordedModel;
 	const instructions = readOptionalString(raw.instructions, "instructions", name, filePath);
 	if (instructions !== undefined) definition.instructions = instructions;
 	try {

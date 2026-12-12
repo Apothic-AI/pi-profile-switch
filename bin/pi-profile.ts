@@ -134,6 +134,11 @@ try {
 		// the resolver's project reads and Pi's project-scope visibility — two
 		// different answers in one launch would be a divergence, not a policy.
 		trustOverride: args.trustOverride,
+		// swarm-prmho: re-asserted ahead of resume flags in buildPiArgs so the
+		// declared model wins over a resumed session's recorded model, unless
+		// the profile opts in with preserveRecordedModel.
+		profileModel: plan.model,
+		preserveRecordedModel: plan.preserveRecordedModel,
 		// Launch identity for the child, taken from the profile that was applied
 		// (never from the command line, which a restore does not preserve).
 		profile: plan.profile,

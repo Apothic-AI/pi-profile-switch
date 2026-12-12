@@ -12,7 +12,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { DEFAULT_PROFILE_NAME } from "../profile-catalog.ts";
+import { DEFAULT_PROFILE_NAME, type ProfileModel } from "../profile-catalog.ts";
 import type { GeneratedRuntime } from "../settings-generator.ts";
 
 /** The argv inputs: user arguments plus the recorded trust override. */
@@ -21,6 +21,11 @@ export interface PiArgsOptions {
 	piArgs: string[];
 	/** Trust override recorded by the launcher; re-applied natively for the default profile. */
 	trustOverride: boolean | undefined;
+	/** The applied profile's declared model, re-asserted ahead of resume flags
+	 *  so it beats the model recorded in a resumed session (swarm-prmho). */
+	profileModel?: ProfileModel;
+	/** swarm-prmho opt-in: true keeps a resumed session's recorded model. */
+	preserveRecordedModel?: boolean;
 }
 
 export interface SpawnPiOptions extends PiArgsOptions {
@@ -40,12 +45,73 @@ const EXTENSION_ENTRY = fileURLToPath(new URL("../../extensions/pi-profile/index
 
 /** Pure argv construction for the spawned pi: extension entry,
  *  trust re-application, then user args verbatim. */
+/** Flags that open an existing session. Pi resolves an explicit launch
+ *  `--model` before any recorded session model (dist/main.js
+ *  `buildSessionOptions`; dist/core/sdk.js restores the recorded model only
+ *  when no model was supplied), so re-asserting the profile model ahead of
+ *  these flags is what makes the profile win on resume. */
+const RESUME_FLAGS = new Set(["--continue", "-c", "--resume", "-r", "--session", "--session-id", "--fork"]);
+
+/** Pi flags that consume the following argv element as their value. The
+ *  scan skips those values so a value that merely spells `--model` is not
+ *  mistaken for an explicit model choice. */
+const VALUE_FLAGS = new Set([
+	"--mode", "--provider", "--model", "--api-key", "--system-prompt",
+	"--append-system-prompt", "--name", "-n", "--session", "--session-id",
+	"--fork", "--session-dir", "--models", "--tools", "-t",
+	"--exclude-tools", "-xt", "--thinking", "--export", "--extension", "-e",
+	"--skill", "--prompt-template", "--theme", "--use-theme",
+]);
+
+/** The profile-model argv to inject ahead of the user's pi args (swarm-prmho).
+ *
+ *  A profile's declared model reaches Pi only as generated `settings.json`
+ *  defaults, and Pi consults those defaults for a new session only: on a
+ *  resumed or continued session the model recorded in the session file wins
+ *  and the settings default is never reached, so a persisted session model
+ *  silently overrides the profile that launched the process. Injecting the
+ *  declared model as an explicit `--model` (and its declared thinking level
+ *  as `--thinking`) ahead of the resume flags makes Pi's own precedence do
+ *  the work: an explicit launch model is resolved before the recorded one.
+ *
+ *  Deliberately not injected when: the profile declares no model; the
+ *  profile opts in with `preserveRecordedModel: true`; the caller already
+ *  chose a model (`--model`/`--provider` anywhere before Pi's `--`); the
+ *  launch is ephemeral (`--no-session`); or no resume flag is present
+ *  (fresh launches keep the settings/scope path). Everything after Pi's
+ *  `--` separator is positional, so the scan stops there. */
+function injectedProfileModelArgs(options: PiArgsOptions): string[] {
+	const model = options.profileModel;
+	if (model === undefined || options.preserveRecordedModel === true) return [];
+	let resumes = false;
+	let explicit = false;
+	let ephemeral = false;
+	let skipNext = false;
+	for (const arg of options.piArgs) {
+		if (arg === "--") break;
+		if (skipNext) {
+			skipNext = false;
+			continue;
+		}
+		if (arg === "--model" || arg === "--provider") explicit = true;
+		else if (arg === "--no-session") ephemeral = true;
+		else if (RESUME_FLAGS.has(arg)) resumes = true;
+		if (VALUE_FLAGS.has(arg)) skipNext = true;
+	}
+	if (!resumes || explicit || ephemeral) return [];
+	const args = ["--model", model.provider + "/" + model.id];
+	if (model.thinkingLevel !== undefined) args.push("--thinking", model.thinkingLevel);
+	return args;
+}
 export function buildPiArgs(options: PiArgsOptions): string[] {
 	const args = ["-e", EXTENSION_ENTRY];
 	// Re-apply the recorded one-run trust input for every profile: the same input
 	// decided the launcher's project reads, so Pi must decide the same way.
 	if (options.trustOverride === true) args.push("--approve");
 	if (options.trustOverride === false) args.push("--no-approve");
+	// swarm-prmho: ahead of the user's args, so Pi resolves the profile model
+	// before it would restore the model recorded in a resumed session.
+	args.push(...injectedProfileModelArgs(options));
 	args.push(...options.piArgs);
 	return args;
 }

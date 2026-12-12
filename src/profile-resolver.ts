@@ -185,6 +185,9 @@ export interface ActivationPlan {
 	toolReferences?: string[];
 	/** Declared model; undefined leaves Pi's current model untouched. */
 	model?: ProfileModel;
+	/** swarm-prmho opt-in: true keeps a resumed session's recorded model over
+	 *  the declared model; undefined/false re-asserts the declared model. */
+	preserveRecordedModel?: boolean;
 	/** Declared instructions; written to the generated APPEND_SYSTEM.md,
 	 *  which Pi natively appends to the system prompt. */
 	instructions?: string;
@@ -758,6 +761,7 @@ export async function resolveProfile(input: ResolveInput): Promise<ActivationPla
 		...(tools !== undefined && toolReferences !== undefined ? { tools, toolReferences } : {}),
 		...(disabledTools !== undefined ? { disabledTools } : {}),
 		...(model !== undefined ? { model } : {}),
+		...(definition.preserveRecordedModel !== undefined ? { preserveRecordedModel: definition.preserveRecordedModel } : {}),
 		...(definition.instructions !== undefined ? { instructions: definition.instructions } : {}),
 		...(definition.subagents !== undefined ? { subagents: definition.subagents } : {}),
 		...(mcps !== undefined ? { mcps } : {}),

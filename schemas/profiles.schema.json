@@ -71,6 +71,10 @@
       "type": "string",
       "description": "Startup thinking level for this profile. Mirrors Pi's settings.defaultThinkingLevel."
     },
+    "preserveRecordedModel": {
+      "type": "boolean",
+      "description": "Opt-in only (default false): when true, a resumed or continued session keeps the model and thinking level recorded in that session instead of the profile's declared model. When omitted or false, the profile's declared model is re-asserted ahead of resume flags at launch, so a persisted session model never silently overrides the profile."
+    },
     "instructions": {
       "type": "string",
       "description": "Appended to Pi's fully built system prompt on every turn."

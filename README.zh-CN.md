@@ -157,6 +157,7 @@ JSON 顶层直接写 profile 对象。所有字段都可省略；省略的字段
 | `defaultProvider`      | `string`                   | 默认模型的 provider，需与 `defaultModel` 同时声明。                               |
 | `defaultModel`         | `string`                   | provider 中的 model ID，需与 `defaultProvider` 同时声明。                         |
 | `defaultThinkingLevel` | `string`                   | 默认模型的 thinking level；仅在上述两个模型字段均已声明时生效，使用 Pi 支持的值。 |
+| `preserveRecordedModel` | `boolean` | 仅限显式启用（默认 `false`）：为 `true` 时，恢复或继续的会话保留该会话中记录的模型与 thinking level，而不是本 profile 声明的模型；省略或为 `false` 时，launcher 在恢复参数之前于启动时重新断言声明的模型，因此持久化会话的模型不会静默覆盖 profile。启动行上显式的 `--model` 仍然优先。 |
 | `instructions`         | `string`                   | 追加到系统提示词的文本，不替换原系统提示词。                                      |
 | `subagents`            | `object`                   | pi-subagents 的默认值和指定角色设置，见下方子 agent 配置。                        |
 | `mode`                | `string`                   | 该 profile 启动时采用的 pi-modes key（`modes/<key>.json`）。launcher 会把它作为 `PI_MODE` 导出给它启动的 Pi，因此命令行上没有角色的 lane（例如重放记录命令的恢复启动）仍会带上 profile 声明的角色。不是角色时请省略：绝不会默认填充角色，缺少角色时 launcher 会在 stderr 上报告。 |
