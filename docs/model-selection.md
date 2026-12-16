@@ -31,8 +31,9 @@ Consequences worth stating plainly:
 * Your own `settings.json` is never written. The profile's values reach Pi only through the
   instance file, and only for that launch.
 * Everything the profile does not declare is inherited unchanged from your settings — including
-  `enabledModels` and the `modelThinkingLevels` pins, with the single FT-32 exception described
-  below.
+  `enabledModels` and the `modelThinkingLevels` pins, with two scoped exceptions described
+  below: a conflicting same-model thinking pin is not carried (FT-32), and a declared model is
+  ensured present in `enabledModels` so a fresh session can start on it (swarm-8loqx).
 * Generated settings live as long as the instance does. An instance keeps the file it was launched
   with; a pre-existing instance is not retroactively corrected (ADR-0021).
 
@@ -90,13 +91,17 @@ available model is usable.
   substitute.
 
 A profile cannot express that scope. The profile schema has no such field, and the generated
-settings inherit `enabledModels` verbatim, so the launcher can declare a default model but cannot
-make it take effect. The offline fixture shows both halves:
+settings inherit `enabledModels` apart from one scoped exception (swarm-8loqx): when a profile
+declares a model, the generated settings ensure that model is present in `enabledModels`
+(prepended when the inherited scope does not already contain it), so Pi's fresh-session branch
+can take the declared default instead of silently substituting the first scoped model. The rest
+of the user's scope is preserved verbatim for in-session cycling. The offline fixture shows both
+halves — the generated-settings line reflects that exception:
 
 ```text
 # Pattern matching over the fixture catalogue (pure function; no credential is involved)
 enabledModels ["synthetic-cheap/cheap-model"], profile declares synthetic-cheap/expensive-model
-  generated settings: defaultModel "expensive-model", enabledModels ["synthetic-cheap/cheap-model"]  <- not narrowed
+  generated settings: defaultModel "expensive-model", enabledModels ["synthetic-cheap/expensive-model","synthetic-cheap/cheap-model"]  <- declared ensured in scope (swarm-8loqx)
   matched scope:      ["synthetic-cheap/cheap-model"]
   declared model in that list? false
 
@@ -319,7 +324,7 @@ mode change.
 
 * **Config fixture** — the launcher's own `resolveInitialProfile` and `generateRuntimeDir` were run
   against a synthetic private home and profile catalogue: **4 assertions per case, 3 cases, 12
-  total** (declared provider/model/level written; `enabledModels` inherited verbatim; the resulting
+  total** (declared provider/model/level written; `enabledModels` inherited verbatim apart from the declared-model entry ensured present (swarm-8loqx); the resulting
   pin map deep-equal to the expected map, which is what covers pin removal *and* other-pin
   preservation; the user's `settings.json` sha256 unchanged). All three cases exited 0.
 * **Resolver fixture** — **13 assertions** against the installed 1.5.0 exported functions: catalogue

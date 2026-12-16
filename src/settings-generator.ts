@@ -715,6 +715,18 @@ function buildSelectionSettings(
 	if (plan.model !== undefined) {
 		settings.defaultProvider = plan.model.provider;
 		settings.defaultModel = plan.model.id;
+		// swarm-8loqx: Pi's fresh-session branch takes the settings default only when it is
+		// inside the resolved `enabledModels` scope; outside it, the first scoped model wins
+		// silently. Ensure the declared model is present in the inherited scope (preserving
+		// the rest verbatim for in-session cycling) so a fresh lane starts on the pin instead
+		// of an inherited first entry. The user's own settings file is never written.
+		const declaredModelKey = `${plan.model.provider}/${plan.model.id}`;
+		if (Array.isArray(settings.enabledModels)) {
+			const inherited = settings.enabledModels.filter((e): e is string => typeof e === "string");
+			settings.enabledModels = inherited.includes(declaredModelKey)
+				? inherited
+				: [declaredModelKey, ...inherited];
+		}
 		if (plan.model.thinkingLevel !== undefined) {
 			settings.defaultThinkingLevel = plan.model.thinkingLevel;
 			// Pi ranks a per-model startup level (`modelThinkingLevels`) above
@@ -725,7 +737,6 @@ function buildSelectionSettings(
 			// Every other model keeps its pin, and the user's own settings file is never
 			// modified: Pi's merge order (project over agent dir) still decides everything
 			// outside this one inherited key.
-			const declaredModelKey = `${plan.model.provider}/${plan.model.id}`;
 			if (isRecord(userSettings.modelThinkingLevels)) {
 				const inheritedPins = userSettings.modelThinkingLevels;
 				if (inheritedPins[declaredModelKey] !== undefined && inheritedPins[declaredModelKey] !== plan.model.thinkingLevel) {

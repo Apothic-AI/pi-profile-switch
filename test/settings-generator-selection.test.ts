@@ -305,6 +305,34 @@ describe("generateRuntimeDir (named profile selection)", () => {
 		expect(bareSettings.defaultThinkingLevel).toBeUndefined();
 	});
 
+	it("generated settings carry the declared model in enabledModels so a fresh session starts on it (swarm-8loqx)", async () => {
+		// Live shape (Dec 16): the user's global settings carry an enabledModels scope whose
+		// first entry is another provider's model. Pi's fresh-session branch takes the settings
+		// default only when it is INSIDE the resolved scope, else the first scoped model -- so
+		// an instance writing only defaultProvider/defaultModel lands every fresh lane on the
+		// inherited first entry (36/53 Dec-16 sessions), silently defeating the profile pin.
+		await writeFile(
+			path.join(fixture.agentDir, "settings.json"),
+			JSON.stringify({
+				defaultProvider: "user-provider",
+				defaultModel: "user-model",
+				enabledModels: ["other-provider/other-model", "openai/*"],
+			}),
+		);
+		const result = await generateRuntimeDir(
+			selectionPlan({ model: { provider: "openai", id: "gpt-5.4", thinkingLevel: "high" } }),
+			{ agentDir: fixture.agentDir, discovery: { skills: [], packages: [] } },
+		);
+		const settings = await generatedSettings(result.runtimeDir);
+		expect(settings.defaultProvider).toBe("openai");
+		expect(settings.defaultModel).toBe("gpt-5.4");
+		expect(settings.enabledModels).toContain("openai/gpt-5.4");
+		// The user's own scope is preserved apart from the declared entry: no other model is
+		// dropped for in-session cycling, and the user's settings file is never written.
+		expect(settings.enabledModels).toContain("other-provider/other-model");
+		expect(settings.enabledModels).toContain("openai/*");
+	});
+
 	it("adds native MCP gateways to defaultTools when tools are declared and a user server is enabled", async () => {
 		await writeFile(
 			path.join(fixture.agentDir, "mcp.json"),
