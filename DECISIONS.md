@@ -324,3 +324,12 @@ append an entry after landing a change. A few lines per entry, not an essay.
 - **Tested:** RED first — new settings-generator test failed (`expected [...] to include 'openai/gpt-5.4'`). GREEN after: settings-generator-selection 77/77, launcher-spawn 7/7. `tsc --noEmit` shows only the pre-existing `@earendil-works/pi-ai/compat` fixture error; `resource-selection-docs` shows only the pre-existing ADR-0020 link failure (both red at base).
 - **If reverted:** a fresh session whose inherited `enabledModels` scope excludes the declared model silently starts on the first scoped model again, and profile pin edits do not converge fresh lanes.
 
+
+### 2026-12-16 — ChatGPT-settled worker profile in the repo; live leader and ask profiles edited on the machine (swarm-g161p)
+
+- **Date:** 2026-12-16
+- **Problem:** The live leader, worker and ask profiles named Ember models. A Droid worker resolved to Ember because its profile had no `droid` key.
+- **Change:** `.pi/profiles/worker.json` is the repo copy: codex-lb `gpt-6.1-terra` high, `droid: claude-haiku-5-5`. On the machine, `~/.pi-profile-switch/profiles/{leader,worker,ask}.json` were edited (backups suffixed `.bak-g161p-20261216T203008Z`): leader `gpt-6.3-astra` medium, worker `gpt-6.1-terra` high, ask `gpt-6.1-terra` medium, all with droid `claude-haiku-5-5`. The leader and ask profiles are not tracked in this repo (follow-up swarm-m72zp).
+- **Why this approach:** A profile decides the model a fresh lane launches with, so the live files must match the decision. Rejected: change only the repo copy, which leaves live lanes on Ember until someone copies it.
+- **Tested:** `droid-lane --profile leader` and `--profile worker --print-argv` against the live catalog give `claude-haiku-5-5` with `modelSource: profile`. The post-deploy `pi --list-models codex-lb` check is still pending.
+- **If reverted:** Restore the three backups; leader and worker lanes launch on the Ember profiles again.
