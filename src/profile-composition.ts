@@ -362,6 +362,14 @@ export function composeProfileDefinitions(
 	// Whole-field override, never a per-key merge: an undeclared project value
 	// leaves the composite undeclared rather than inheriting the base's map.
 	assign("subagents", project.subagents);
+	// The launch role is the project half's own declaration, carried unchanged.
+	// A project profile that names a pi-modes key has declared the role its lane
+	// launches as, and composition must not drop a declaration the schema
+	// promises to export: the composed definition is what the launcher reads
+	// (swarm-8ue44). An undeclared project half leaves the composite
+	// undeclared rather than inheriting the base's role, so no lane gains a
+	// launch identity it did not ask for.
+	if (project.mode !== undefined) assign("mode", project.mode);
 
 	return {
 		definition,

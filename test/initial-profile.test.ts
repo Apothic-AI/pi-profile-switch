@@ -267,6 +267,26 @@ describe("resolveInitialProfile", () => {
 			await writeFile(path.join(fixture.agentDir, "trust.json"), JSON.stringify({ [fixture.cwd]: true }));
 		}
 
+		it("keeps a project half's declared launch role through append composition", async () => {
+			await writeCatalog({ leader: { mode: "leader" } });
+			await writeProjectCatalog({ leader: { mode: "leader", promptStrategy: "append" } });
+			await trustProject();
+
+			const resolved = await resolveInitialProfile("leader", { ...context(), trustOverride: true });
+
+			expect(resolved.mode).toBe("leader");
+		});
+
+		it("leaves the launch role undeclared when the project half declares none", async () => {
+			await writeCatalog({ leader: { mode: "leader" } });
+			await writeProjectCatalog({ leader: { promptStrategy: "append" } });
+			await trustProject();
+
+			const resolved = await resolveInitialProfile("leader", { ...context(), trustOverride: true });
+
+			expect(resolved.mode).toBeUndefined();
+		});
+
 		it("an untrusted project's catalog is never read", async () => {
 			await writeProjectCatalog({ impl: { skills: [] } });
 

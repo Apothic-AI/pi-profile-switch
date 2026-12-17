@@ -14,6 +14,41 @@ append an entry after landing a change. A few lines per entry, not an essay.
 
 ## Entries
 
+### 2026-12-17 — an append-composed project half keeps the role it declares
+
+- **Date:** 2026-12-17
+- **Problem:** a project profile that declares `"promptStrategy": "append"` lost its `mode` field:
+  `composeProfileDefinitions` assigns an explicit list of fields into the composed definition, and
+  `mode` was not on it, so the composed definition named no role. The launcher then dropped the
+  inherited `PI_MODE` (it is deleted before the profile is consulted) and exported none, and the
+  spawned Pi carried no role at all. Measured live on the overlord lane (swarm-8ue44): its project
+  profile `/home/bitnom/.overlord/.pi/profiles/leader.json` declares `"mode": "leader"`, but
+  `resolveInitialProfile` returned `declaredMode: undefined` for `/home/bitnom/.overlord` while
+  `/home/bitnom/.sysops` and `/home/bitnom/Code/yellowstone` (no append project half) returned
+  `leader`. The field was added to profiles on 2026-12-03 (the entry below) and to ADR-0022's
+  composition only afterwards, so the omission was an oversight, not a decision.
+- **Change:** the composed definition carries the project half's own `mode` unchanged, and only when
+  the project half declares one.
+- **Why this approach:** the schema already promises that a declared mode is exported as `PI_MODE`,
+  and the composed definition is what the launcher reads, so the fix brings the behaviour back in
+  line with the documented contract instead of adding a new one. The role is the project half's own
+  declaration rather than a merged scalar: an undeclared project half leaves the composite
+  undeclared instead of inheriting the base's role, so no lane gains a launch identity it did not
+  ask for. Rejected: inheriting the global half's role (`project.mode ?? global.mode`), which would
+  also give `PI_MODE` to every lane whose project half omits it — a fleet-wide change to launch
+  identity that no bead asked for, and one this change cannot live-verify while the fleet is paused.
+  Rejected: editing the overlord's profile or removing its append composition, which is the
+  copy-drift failure ADR-0022 exists to remove.
+- **Tested:** `test/profile-composition.test.ts` (a declared project mode is carried; an undeclared
+  one leaves the composite undeclared; a standalone project half keeps its own) and
+  `test/initial-profile.test.ts` (the resolved launch role for a trusted project whose append
+  project half declares one, and the undeclared case). Red before the change: with the carry
+  disabled, exactly those two assertions fail and the other 98 pass; green after: 100 passed in the
+  two files. Measured after the change: `resolveInitialProfile` returns `declaredMode: "leader"` for
+  `/home/bitnom/.overlord`, unchanged for the two control directories.
+- **If reverted:** every lane whose project profile is append-composed starts with no `PI_MODE`
+  again, so it runs as `mode:native` and loses its role contract (swarm-8ue44).
+
 ### 2026-12-03 — a profile may name the role it launches as
 
 - **Date:** 2026-12-03

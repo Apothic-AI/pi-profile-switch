@@ -461,6 +461,25 @@ describe("strategy contract (§1.8, §1.10)", () => {
 	});
 });
 
+describe("the launch role is the project half's own declaration", () => {
+	it("carries a declared project mode into the composed definition", () => {
+		const composed = compose({ mode: "worker" }, appendDefinition({ mode: "leader" }));
+		expect(composed.definition.mode).toBe("leader");
+	});
+
+	it("leaves the role undeclared when the project half declares none", () => {
+		const composed = compose({ mode: "worker" }, appendDefinition());
+		expect(composed.definition.mode).toBeUndefined();
+	});
+
+	it("keeps a standalone project half's own role", () => {
+		const standalone = composeProfileDefinitions(undefined, appendDefinition({ mode: "leader" }), {
+			projectPath: PROJECT_PATH,
+		});
+		expect(standalone.definition.mode).toBe("leader");
+	});
+});
+
 describe("purity (§1.9)", () => {
 	it("imports no filesystem, discovery, or clock surface", async () => {
 		const source = await readFile(path.resolve("src/profile-composition.ts"), "utf8");
